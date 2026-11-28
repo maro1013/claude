@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>이행 기록 {{ r.day }} · {{ r.site.name }}</title>
+<style>
+  :root { --ink:#1f2328; --muted:#59636e; --line:#d0d7de; --soft:#f6f8fa; --warn:#b35900; --ok:#1a7f37; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--ink);
+         font: 14px/1.55 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; }
+  .meta { color: var(--muted); font-size: 13px; margin: 0; }
+  .note { color: var(--warn); margin: 12px 0 0; }
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 20px; }
+  .summary div { background: var(--soft); border-radius: 8px; padding: 10px 12px; }
+  .summary b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .summary span { color: var(--muted); font-size: 12px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.flag td { color: var(--warn); }
+  tr.void td { color: var(--muted); text-decoration: line-through; }
+  tr.void td.reason { text-decoration: none; }
+  .ok { color: var(--ok); }
+  .bad { color: var(--warn); }
+  .hash { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--muted); word-break: break-all; }
+  .disclaimer { color: var(--muted); font-size: 12px; margin-top: 28px; }
+  .actions { margin-top: 12px; font-size: 13px; }
+  .actions a { color: inherit; margin-right: 12px; }
+  @media print { .actions { display: none; } main { padding-top: 0; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>온열질환 예방 이행 기록 · {{ r.day.strftime('%Y-%m-%d') }}</h1>
+  <p class="meta">{{ r.site.name }} · {{ r.site.address or '주소 미입력' }} · 현장 유형 {{ r.site_type_label }} · 판정 기준 {{ r.rules_version }}년 지침</p>
+  <p class="meta">생성 {{ r.generated_at.strftime('%Y-%m-%d %H:%M') }} (서버 시각)</p>
+  <p class="actions"><a href="?format=pdf">PDF 받기</a><a href="javascript:print()">인쇄</a></p>
+  {% for note in r.notes %}<p class="note">{{ note }}</p>{% endfor %}
+
+  <section class="summary" aria-label="요약">
+    <div><b>{{ r.max_level_name }}</b><span>최고 단계</span></div>
+    <div><b>{{ r.checkins }}명</b><span>출역 · 60세 이상 {{ r.elderly }} · 첫 주 {{ r.first_week }}</span></div>
+    <div><b>{{ r.valid_measurements|length }}회</b><span>측정{% if r.peak_measured %} · 최고 {{ '%.1f'|format(r.peak_measured) }}℃{% endif %}</span></div>
+    <div><b>{{ r.rests|length }}회</b><span>휴식 · 합계 {{ r.rest_minutes|hm }}</span></div>
+    <div><b>{{ r.stop_minutes|hm }}</b><span>작업중지 {{ r.stops|length }}회</span></div>
+    <div><b>{{ r.alerts_total }}건</b><span>알림 발송{% if r.alerts_failed %} · 실패 {{ r.alerts_failed }}{% endif %}</span></div>
+  </section>
+
+  <h2>확인이 필요한 구간</h2>
+  {% set findings = r.measure_gaps + r.rest_gaps %}
+  {% if findings %}
+  <div class="table-wrap"><table>
+    <tr><th>구분</th><th>구간</th><th>길이</th></tr>
+    {% for f in findings %}
+    <tr class="flag"><td>{{ f.title }}</td><td class="num">{{ f.start|clock }}~{{ f.end|clock }}</td><td class="num">{{ f.minutes|hm }}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}
+  <p class="ok">측정 간격과 휴식 간격 모두 기준 안에 있습니다.</p>
+  {% endif %}
+
+  <h2>측정 일지</h2>
+  {% if r.measurements %}
+  <div class="table-wrap"><table>
+    <tr><th>번호</th><th>시각</th><th>실측 체감</th><th>기상청 기준</th><th>차이</th><th>입력자</th><th>비고</th></tr>
+    {% for m in r.measurements %}
+    <tr class="{{ 'void' if m.void }}">
+      <td class="num">{{ m.seq }}</td><td class="num">{{ m.time|clock }}</td>
+      <td class="num">{{ '%.1f'|format(m.apparent_temp) }}℃</td>
+      <td class="num">{{ '%.1f'|format(m.model_apparent_temp) }}℃</td>
+      <td class="num">{{ '%+.1f'|format(m.residual) }}</td>
+      <td>{{ m.by }}</td>
+      <td class="reason">{% if m.void %}취소됨: {{ m.void.payload.reason }}{% else %}{{ m.note }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p>측정 기록이 없습니다.</p>{% endif %}
+
+  <h2>휴식 기록</h2>
+  {% if r.rests %}
+  <div class="table-wrap"><table>
+    <tr><th>시작</th><th>종료</th><th>시간</th><th>인원</th><th>기록자</th><th>판정</th></tr>
+    {% for s in r.rests %}
+    <tr class="{{ 'flag' if s.flag }}">
+      <td class="num">{{ s.start|clock }}</td><td class="num">{{ s.end|clock }}</td>
+      <td class="num">{{ s.minutes|hm if s.minutes is not none else '—' }}</td>
+      <td class="num">{{ s.headcount }}명</td><td>{{ s.by }}</td><td>{{ s.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p>휴식 기록이 없습니다.</p>{% endif %}
+
+  <h2>작업중지 기록</h2>
+  {% if r.stops %}
+  <div class="table-wrap"><table>
+    <tr><th>시작</th><th>종료</th><th>시간</th><th>대상 인원</th><th>사유</th></tr>
+    {% for s in r.stops %}
+    <tr class="{{ 'flag' if s.flag }}">
+      <td class="num">{{ s.start|clock }}</td><td class="num">{{ s.end|clock if s.end else '진행 중' }}</td>
+      <td class="num">{{ s.minutes|hm if s.minutes is not none else '—' }}</td>
+      <td class="num">{{ s.headcount }}명</td><td>{{ s.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p>작업중지 기록이 없습니다.</p>{% endif %}
+
+  <h2>단계 변화</h2>
+  {% if r.stages %}
+  <div class="table-wrap"><table>
+    <tr><th>시각</th><th>단계</th><th>현장 체감</th></tr>
+    {% for t, name, at in r.stages %}
+    <tr><td class="num">{{ t|clock }}</td><td>{{ name }}</td><td class="num">{{ '%.1f'|format(at) }}℃</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p>단계 변화가 없습니다.</p>{% endif %}
+
+  <h2>알림 발송 기록</h2>
+  {% if r.alerts %}
+  <div class="table-wrap"><table>
+    <tr><th>시각</th><th>종류</th><th>건수</th><th>수신자</th></tr>
+    {% for a in r.alerts %}
+    <tr class="{{ 'flag' if a.failed }}">
+      <td class="num">{{ a.time|clock }}</td><td>{{ a.label }}</td>
+      <td class="num">{{ a.count }}건{% if a.failed %} (실패 {{ a.failed }}){% endif %}</td><td>{{ a.sample }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p>발송한 알림이 없습니다.</p>{% endif %}
+
+  <h2>기록 무결성</h2>
+  {% set v = r.verification %}
+  <p>원장 {{ v.count }}건 해시 체인 검증:
+    {% if v.ok %}<span class="ok">이상 없음</span>{% else %}<span class="bad">{{ v.broken_seq }}번 기록에서 불일치 발견</span>{% endif %}</p>
+  <p class="hash">마지막 해시 {{ v.last_hash }}</p>
+  {% for e in r.voids %}
+  <p class="meta">{{ e.recorded_at|clock }} {{ e.payload.target_seq }}번 기록 취소 ({{ e.payload.by }}): {{ e.payload.reason }}</p>
+  {% endfor %}
+
+  <p class="disclaimer">온쉼은 판단을 돕는 보조 도구이며, 작업중지와 휴식 부여의 최종 판단과 책임은 사업주에게 있습니다.
+    기상청 자료를 현장 실측으로 보정한 값이며 추정 WBGT는 참고값입니다.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}근로자 명단 · {{ site.name }}{% endblock %}
+{% block content %}
+<p class="sub"><a href="/sites/{{ site.id }}">← {{ site.name }}</a></p>
+<h1>근로자 명단</h1>
+<p class="sub">알림은 오늘 출역 체크인한 근로자와 반장·안전관리자에게 갑니다. 출역 주소: <a href="{{ checkin_link }}">{{ checkin_link }}</a></p>
+
+<div class="grid">
+  <section class="card span-8">
+    <h2>등록 {{ workers|length }}명 · 오늘 출역 {{ present|length }}명</h2>
+    <div class="table-wrap"><table>
+      <tr><th>이름</th><th>역할</th><th>전화</th><th>나이</th><th>언어</th><th>첫 투입</th><th>오늘</th><th></th></tr>
+      {% for w in workers %}
+      {% set r = risks[w.id] %}
+      <tr>
+        <td>{{ w.name }}</td>
+        <td>{{ {'worker': '근로자', 'foreman': '반장', 'manager': '안전관리자'}[w.role] }}</td>
+        <td class="num">{{ w.phone|mask }}</td>
+        <td class="num">{{ r.age ~ '세' if r.age is not none else '—' }}{% if r.elderly %} <span class="tag">고령</span>{% endif %}</td>
+        <td>{{ LANGUAGE_LABELS.get(w.language, w.language) }}</td>
+        <td class="num">{{ w.first_day.isoformat() if w.first_day else '—' }}{% if r.first_week %} <span class="tag">첫 주</span>{% endif %}</td>
+        <td>{{ '출역' if w.id in present else '' }}</td>
+        <td>
+          <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/deactivate">
+            <button class="small" type="submit">명단에서 빼기</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </table></div>
+  </section>
+
+  <section class="card span-4">
+    <h2>근로자 추가</h2>
+    <form class="stack" method="post" action="/sites/{{ site.id }}/workers">
+      <label>이름 <input name="name" required></label>
+      <label>휴대전화 <input name="phone" required inputmode="tel" placeholder="010-0000-0000"></label>
+      <label>역할
+        <select name="role">
+          <option value="worker">근로자</option>
+          <option value="foreman">반장</option>
+          <option value="manager">안전관리자</option>
+        </select>
+      </label>
+      <label>출생 연도 <input name="birth_year" inputmode="numeric" placeholder="1965"></label>
+      <label>사용 언어
+        <select name="language">
+          {% for code, label in LANGUAGE_LABELS.items() %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>현장 첫 투입일 <input name="first_day" type="date" value="{{ today.isoformat() }}"></label>
+      <button class="primary" type="submit">추가</button>
+    </form>
+    <p class="sub">고령(60세 이상)과 투입 첫 주 근로자는 알림을 더 일찍, 더 자주 받습니다. 개인정보는 알림 발송에만 씁니다.</p>
+  </section>
+</div>
+{% endblock %}

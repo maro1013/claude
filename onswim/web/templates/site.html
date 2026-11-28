@@ -1,0 +1,290 @@
+{% extends "base.html" %}
+{% block title %}{{ site.name }} · 온쉼{% endblock %}
+
+{% macro strip(plan, title) %}
+  <h2>{{ title }}</h2>
+  {% if plan.slots %}
+  <div class="strip" role="list" aria-label="{{ title }} 시간대별 조치" style="--n: {{ plan.slots|length }}">
+    {% for s in plan.slots %}
+    {% set role, short = slot_view(s.requirement) %}
+    <div class="cell {{ role }}" role="listitem"
+         title="{{ s.start.strftime('%H') }}시 체감 {{ '%.1f'|format(s.apparent_temp) }}℃ · {{ s.requirement.stage.name }}">
+      {{ s.start.strftime('%H') }}<b>{{ '%.0f'|format(s.apparent_temp) }}</b>{{ short }}
+    </div>
+    {% endfor %}
+  </div>
+  <ul class="plain">
+    {% for line in plan.summary %}<li>{{ line }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">남은 작업 시간이 없습니다.</p>
+  {% endif %}
+{% endmacro %}
+
+{% block content %}
+<h1>{{ site.name }}</h1>
+<p class="sub">{{ site.address or '주소 미입력' }} · {{ site_type_label(site.site_type) }} · 작업 {{ site.work_start.strftime('%H:%M') }}~{{ site.work_end.strftime('%H:%M') }} · 격자 {{ site.nx }},{{ site.ny }}</p>
+<div class="buttons">
+  <a class="button" href="/sites/{{ site.id }}/workers">근로자 명단 ({{ worker_count }}명)</a>
+  <a class="button" href="/sites/{{ site.id }}/reports/{{ now.date().isoformat() }}">오늘 리포트</a>
+  <form method="post" action="/sites/{{ site.id }}/tick"><button type="submit">지금 판정</button></form>
+</div>
+
+{% if weather_error %}
+<p class="flash err" style="margin-top:16px">기상 자료를 가져오지 못했습니다: {{ weather_error }}</p>
+{% endif %}
+
+<div class="grid">
+  {% if status %}
+  {% set req = status.requirement %}
+  <section class="card span-4" aria-labelledby="now-title">
+    <h2 id="now-title">지금 우리 현장 · {{ now.strftime('%H:%M') }}</h2>
+    <div class="hero">
+      <span class="value">{{ '%.1f'|format(status.apparent_temp) }}℃</span>
+      <span class="badge"><span class="dot {{ LEVEL_ROLE[req.stage.level] }}"></span>{{ req.stage.name }}</span>
+    </div>
+    <p class="action">{% if req.stop_required %}<strong>옥외작업 중지 구간</strong> ({{ req.stop_reason }}). {% endif %}{{ req.stage.action }}</p>
+    <dl class="facts">
+      <dt>기상청 기준</dt><dd>체감 {{ '%.1f'|format(status.model_apparent_temp) }}℃ · 기온 {{ status.observed.temp }}℃ · 습도 {{ '%.0f'|format(status.observed.humidity) }}%</dd>
+      <dt>현장 보정</dt><dd>{{ '%+.1f'|format(status.correction.offset) }}℃ <span class="muted">({{ status.correction.basis }})</span></dd>
+      <dt>추정 WBGT</dt><dd>{{ '%.1f'|format(status.wbgt) }}℃ <span class="muted">참고값</span></dd>
+      {% if not status.in_season %}<dt>기간</dt><dd class="muted">폭염대책 기간 밖</dd>{% endif %}
+    </dl>
+  </section>
+
+  <section class="card span-4" aria-labelledby="timer-title">
+    <h2 id="timer-title">쉼 타이머</h2>
+    {% set t = status.timer %}
+    {% if state.open_stop %}
+      <p class="timer"><strong>작업중지 중</strong> · {{ state.open_stop.occurred_at|clock }}부터 · {{ state.open_stop.payload.reason }}</p>
+    {% elif t.resting_since %}
+      <p class="timer"><strong>휴식 중</strong> · {{ t.resting_since|clock }}부터 ({{ rules.rest_min_minutes }}분 이상)</p>
+    {% elif t.active %}
+      <p class="timer">{{ t.cycle_start|clock }}부터 작업 · 다음 휴식 <strong>{{ t.due|clock }}</strong><br>
+        <span class="muted">고령·신규 근로자 {{ t.due_high_risk|clock }}</span></p>
+    {% else %}
+      <p class="timer muted">휴식 의무 구간이 아닙니다. 체감 {{ rules.threshold(rules.rest_from_level)|round(0)|int }}℃를 넘으면 자동으로 시작합니다.</p>
+    {% endif %}
+    <form class="stack" method="post">
+      <label>기록자 <input name="by" placeholder="반장 이름"></label>
+      <div class="buttons">
+        {% if state.open_rest %}
+        <button class="primary" formaction="/sites/{{ site.id }}/rest/end">휴식 끝</button>
+        {% else %}
+        <button class="primary" formaction="/sites/{{ site.id }}/rest/start">휴식 시작</button>
+        {% endif %}
+        {% if state.open_stop %}
+        <button formaction="/sites/{{ site.id }}/stop/end">작업 재개</button>
+        {% else %}
+        <button formaction="/sites/{{ site.id }}/stop/start">작업중지</button>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+
+  <section class="card span-4" aria-labelledby="measure-title">
+    <h2 id="measure-title">측정값 입력</h2>
+    {% set last = state.last_measurement %}
+    <p class="sub">{% if last %}마지막 측정 {{ last.occurred_at|clock }} · {{ last.payload.apparent_temp }}℃{% else %}오늘 측정 기록이 없습니다.{% endif %} 2시간마다 입력하세요.</p>
+    <form class="stack" method="post" action="/sites/{{ site.id }}/measurements">
+      <label>체감온도 측정값(℃) <input name="apparent_temp" inputmode="decimal" placeholder="예: 34.2"></label>
+      <div class="buttons">
+        <label>또는 기온(℃) <input class="short" name="temp" inputmode="decimal"></label>
+        <label>습도(%) <input class="short" name="humidity" inputmode="decimal"></label>
+      </div>
+      <label>입력자 <input name="by" placeholder="안전관리자 이름"></label>
+      <button class="primary" type="submit">기록</button>
+    </form>
+  </section>
+
+  <section class="card span-6">{{ strip(status.today, '오늘 남은 시간') }}</section>
+  <section class="card span-6">{{ strip(status.tomorrow, '내일 작업 시간표 (' ~ status.tomorrow.day.month ~ '/' ~ status.tomorrow.day.day ~ ')') }}</section>
+  <div class="span-12 legend" style="margin-top:-8px">
+    <span><i class="cell normal"></i>정상</span>
+    <span><i class="cell warning"></i>예방조치 (체감 31℃ 이상)</span>
+    <span><i class="cell serious"></i>휴식 의무 (33℃ 이상, 2시간마다 20분)</span>
+    <span><i class="cell critical"></i>옥외작업 중지 (35℃ 이상 14~17시, 38℃ 이상)</span>
+  </div>
+
+  {% if chart %}
+  <section class="card span-12" aria-labelledby="chart-title">
+    <h2 id="chart-title">현장 보정 체감온도 · 앞으로 {{ status.hourly|length }}시간</h2>
+    <div class="chart-scroll"><div class="chart-wrap" id="chart">
+      <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img"
+           aria-label="시간대별 현장 보정 체감온도 예보, 최고 {{ chart.peak[2] }}">
+        {% for t in chart.y_ticks %}
+        <line class="grid-line" x1="{{ chart.left }}" x2="{{ chart.width - chart.right }}" y1="{{ t.pos }}" y2="{{ t.pos }}"/>
+        <text class="tick" x="{{ chart.left - 6 }}" y="{{ t.pos + 4 }}" text-anchor="end">{{ t.label }}</text>
+        {% endfor %}
+        {% for d in chart.day_lines %}
+        <line class="axis-line" x1="{{ d.pos }}" x2="{{ d.pos }}" y1="{{ chart.top }}" y2="{{ chart.height - chart.bottom }}"/>
+        <text class="tick" x="{{ d.pos + 4 }}" y="{{ chart.top + 10 }}">{{ d.label }}</text>
+        {% endfor %}
+        {% for t in chart.x_ticks %}
+        <text class="tick" x="{{ t.pos }}" y="{{ chart.height - 8 }}" text-anchor="middle">{{ t.label }}</text>
+        {% endfor %}
+        <line class="axis-line" x1="{{ chart.left }}" x2="{{ chart.width - chart.right }}" y1="{{ chart.height - chart.bottom }}" y2="{{ chart.height - chart.bottom }}"/>
+        {% for th in chart.thresholds %}
+        <line class="thr {{ th.role }}" x1="{{ chart.left }}" x2="{{ chart.width - chart.right }}" y1="{{ th.y }}" y2="{{ th.y }}"/>
+        <text class="thr-label" x="{{ chart.width - chart.right + 6 }}" y="{{ th.y + 4 }}">{{ th.label }}</text>
+        {% endfor %}
+        <path class="wash" d="{{ chart.area }}"/>
+        <path class="series" d="{{ chart.path }}"/>
+        <circle class="peak" cx="{{ chart.peak[0] }}" cy="{{ chart.peak[1] }}" r="4"/>
+        <text class="peak-label" x="{{ chart.peak[0] }}" y="{{ chart.peak[1] - 10 }}"
+              text-anchor="{{ chart.peak[3] }}">최고 {{ chart.peak[2] }}</text>
+        <line class="cross" id="cross" x1="0" x2="0" y1="{{ chart.top }}" y2="{{ chart.height - chart.bottom }}"/>
+        <circle class="peak" id="cross-dot" r="4" style="display:none"/>
+        <rect id="hit" x="{{ chart.left }}" y="{{ chart.top }}" width="{{ chart.width - chart.left - chart.right }}"
+              height="{{ chart.height - chart.top - chart.bottom }}" fill="transparent" tabindex="0"
+              aria-label="그래프를 탐색하려면 좌우 방향키를 누르세요"/>
+      </svg>
+      <div class="tip" id="tip" role="status" aria-live="polite"></div>
+    </div></div>
+    <p class="sub">기상청 예보에 현장 보정 {{ '%+.1f'|format(status.correction.offset) }}℃를 더한 값입니다. 가로선은 고용노동부 단계 기준입니다.</p>
+    <details>
+      <summary>표로 보기</summary>
+      <div class="table-wrap"><table>
+        <tr><th>시각</th><th>현장 체감</th><th>기상청 체감</th><th>기온</th><th>습도</th><th>추정 WBGT</th><th>단계</th></tr>
+        {% for h in status.hourly %}
+        <tr><td class="num">{{ h.time.month }}/{{ h.time.day }} {{ h.time.strftime('%H') }}시</td><td class="num">{{ '%.1f'|format(h.apparent_temp) }}℃</td>
+          <td class="num">{{ '%.1f'|format(h.model_apparent_temp) }}℃</td><td class="num">{{ h.temp }}℃</td>
+          <td class="num">{{ '%.0f'|format(h.humidity) }}%</td><td class="num">{{ '%.1f'|format(h.wbgt) }}℃</td>
+          <td>{{ rules.stage_by_level(h.level).name }}</td></tr>
+        {% endfor %}
+      </table></div>
+    </details>
+    <script type="application/json" id="chart-data">{{ chart.points|tojson }}</script>
+  </section>
+  {% endif %}
+
+  <section class="card span-6" aria-labelledby="people-title">
+    <h2 id="people-title">오늘 출역 {{ status.present|length }}명</h2>
+    {% set hr = status.present|selectattr('high_risk')|list %}
+    <p class="sub">고령(60세 이상) {{ status.present|selectattr('elderly')|list|length }}명 · 투입 첫 주 {{ status.present|selectattr('first_week')|list|length }}명. 이들은 휴식 의무 구간 {{ policy.early_alert_minutes }}분 전에 먼저, 휴식 알림은 {{ policy.high_risk_rest_every_minutes }}분마다 받습니다.</p>
+    {% if hr %}
+    <div class="people">
+      {% for r in hr %}<span class="tag">{{ r.worker.name }}{% if r.elderly %} · {{ r.age }}세{% endif %}{% if r.first_week %} · 첫 주{% endif %}</span>{% endfor %}
+    </div>
+    {% endif %}
+    {% set langs = status.present|map(attribute='worker.language')|list %}
+    {% set foreign = langs|reject('equalto', 'ko')|list %}
+    {% if foreign %}
+    <p class="sub">한국어 외 사용자 {{ foreign|length }}명:
+      {% for lang in foreign|unique %}{{ LANGUAGE_LABELS.get(lang, lang) }} {{ foreign|select('equalto', lang)|list|length }}명{% if not loop.last %}, {% endif %}{% endfor %}
+      <span class="muted">(다국어 알림은 2단계)</span></p>
+    {% endif %}
+    <p class="sub" style="margin-top:12px">출역 체크인 주소: <a href="{{ checkin_link }}">{{ checkin_link }}</a></p>
+    <img src="/sites/{{ site.id }}/qr.svg" alt="출역 체크인 QR 코드" width="132" height="132" style="margin-top:8px;image-rendering:pixelated">
+  </section>
+  {% endif %}
+
+  <section class="card span-6" aria-labelledby="log-title">
+    <h2 id="log-title">오늘 기록</h2>
+    {% if events %}
+    <div class="table-wrap"><table>
+      <tr><th>번호</th><th>시각</th><th>내용</th><th></th></tr>
+      {% for e in events %}
+      {% set p = e.payload %}
+      <tr class="{{ 'void' if e.seq in voided }}">
+        <td class="num">{{ e.seq }}</td>
+        <td class="num">{{ e.occurred_at|clock }}</td>
+        <td>
+          {% if e.kind == 'measurement' %}측정 {{ p.apparent_temp }}℃ <span class="muted">(기상청 {{ '%.1f'|format(p.model_apparent_temp) }}℃) {{ p.by }}</span>
+          {% elif e.kind == 'stage' %}단계 → {{ p.name }} <span class="muted">({{ p.apparent_temp }}℃)</span>
+          {% elif e.kind == 'rest_start' %}휴식 시작 <span class="muted">{{ p.by }}</span>
+          {% elif e.kind == 'rest_end' %}휴식 끝 {{ p.minutes }}분{% if not p.sufficient %} <strong>({{ rules.rest_min_minutes }}분 미만)</strong>{% endif %}
+          {% elif e.kind == 'stop_start' %}작업중지 · {{ p.reason }} <span class="muted">{{ p.headcount }}명{% if p.auto %}, 자동{% endif %}</span>
+          {% elif e.kind == 'stop_end' %}작업 재개 <span class="muted">{{ p.minutes }}분 중지</span>
+          {% elif e.kind == 'void' %}{{ p.target_seq }}번 기록 취소: {{ p.reason }}
+          {% else %}{{ e.kind }}{% endif %}
+        </td>
+        <td>
+          {% if e.kind in ('measurement', 'rest_start', 'rest_end', 'stop_start', 'stop_end') and e.seq not in voided %}
+          <details><summary>취소</summary>
+            <form class="inline" method="post" action="/sites/{{ site.id }}/void">
+              <input type="hidden" name="seq" value="{{ e.seq }}">
+              <input name="reason" required placeholder="취소 사유">
+              <input name="by" placeholder="이름" class="short">
+              <button class="small" type="submit">취소 기록</button>
+            </form>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% else %}
+    <p class="muted">오늘 기록이 없습니다.</p>
+    {% endif %}
+    <details>
+      <summary>알림 발송 {{ alert_count }}건</summary>
+      <ul class="plain">
+        {% for a in alerts %}
+        <li><span class="muted">{{ a.occurred_at|clock }}</span> {{ ALERT_LABELS.get(a.payload.alert, a.payload.alert) }} → {{ a.payload.name }} {{ a.payload.phone }}{% if not a.payload.ok %} <strong>실패</strong>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </details>
+  </section>
+</div>
+
+<script>
+(function () {
+  var data = document.getElementById('chart-data');
+  if (!data) return;
+  var points = JSON.parse(data.textContent);
+  var wrap = document.getElementById('chart');
+  var svg = wrap.querySelector('svg');
+  var hit = document.getElementById('hit');
+  var cross = document.getElementById('cross');
+  var dot = document.getElementById('cross-dot');
+  var tip = document.getElementById('tip');
+  var index = 0;
+
+  function row(text, strong) {
+    var el = document.createElement(strong ? 'strong' : 'div');
+    el.textContent = text;
+    return el;
+  }
+  function show(i) {
+    index = Math.max(0, Math.min(points.length - 1, i));
+    var p = points[index];
+    cross.setAttribute('x1', p.x); cross.setAttribute('x2', p.x); cross.style.display = 'block';
+    dot.setAttribute('cx', p.x); dot.setAttribute('cy', p.y); dot.style.display = 'block';
+    tip.replaceChildren();
+    tip.appendChild(row(p.at.toFixed(1) + '℃', true));
+    var name = document.createElement('div');
+    var key = document.createElement('span'); key.className = 'key';
+    name.appendChild(key); name.appendChild(document.createTextNode('현장 체감 · ' + p.t));
+    tip.appendChild(name);
+    tip.appendChild(row('기상청 체감 ' + p.model.toFixed(1) + '℃ · 기온 ' + p.temp + '℃ · 습도 ' + Math.round(p.rh) + '%'));
+    tip.appendChild(row(p.stage));
+    tip.style.display = 'block';
+    var scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+    var left = p.x * scale + 12;
+    if (left + tip.offsetWidth > wrap.clientWidth) left = p.x * scale - tip.offsetWidth - 12;
+    tip.style.left = Math.max(0, left) + 'px';
+    tip.style.top = Math.max(0, p.y * scale - tip.offsetHeight / 2) + 'px';
+  }
+  function hide() { cross.style.display = 'none'; dot.style.display = 'none'; tip.style.display = 'none'; }
+  function nearest(evt) {
+    var pt = svg.createSVGPoint(); pt.x = evt.clientX; pt.y = evt.clientY;
+    var x = pt.matrixTransform(svg.getScreenCTM().inverse()).x;
+    var best = 0, dist = Infinity;
+    for (var i = 0; i < points.length; i++) {
+      var d = Math.abs(points[i].x - x);
+      if (d < dist) { dist = d; best = i; }
+    }
+    return best;
+  }
+  hit.addEventListener('pointermove', function (e) { show(nearest(e)); });
+  hit.addEventListener('pointerleave', hide);
+  hit.addEventListener('focus', function () { show(index); });
+  hit.addEventListener('blur', hide);
+  hit.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowRight') { show(index + 1); e.preventDefault(); }
+    if (e.key === 'ArrowLeft') { show(index - 1); e.preventDefault(); }
+  });
+})();
+</script>
+{% endblock %}

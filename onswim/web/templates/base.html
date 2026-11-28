@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}온쉼{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">온쉼</a>
+  <span class="mode">{% if weather_mode == 'demo' %}데모 기상 데이터{% else %}기상청 단기예보{% endif %}</span>
+</header>
+<main>
+  {% if msg %}<p class="flash ok">{{ msg }}</p>{% endif %}
+  {% if err %}<p class="flash err">{{ err }}</p>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>
