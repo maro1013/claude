@@ -69,6 +69,18 @@ class AlertRow:
 
 
 @dataclass(frozen=True)
+class EmergencyRow:
+    seq: int
+    time: datetime
+    worker_name: str
+    triage_label: str
+    symptoms: str
+    by: str
+    outcome: str | None
+    void: Event | None
+
+
+@dataclass(frozen=True)
 class Finding:
     title: str
     start: datetime
@@ -98,6 +110,7 @@ class DailyReport:
     measure_gaps: list[Finding]
     rest_gaps: list[Finding]
     voids: list[Event]
+    emergencies: list[EmergencyRow]
     verification: Verification
     peak_measured: float | None
     max_level_name: str
@@ -156,6 +169,22 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
     stops = _spans(live, "stop_start", "stop_end", None, is_rest=False)
 
     # 알림: 같은 시각·같은 종류끼리 묶음
+    outcomes = {int(e.payload["target_seq"]): e.payload["label"] for e in live if e.kind == "emergency_outcome"}
+    emergencies = [
+        EmergencyRow(
+            seq=e.seq,
+            time=e.occurred_at,
+            worker_name=e.payload.get("worker_name") or "이름 미입력",
+            triage_label=e.payload["triage_label"],
+            symptoms=", ".join(e.payload["labels"]),
+            by=e.payload.get("by", ""),
+            outcome=outcomes.get(e.seq),
+            void=voided.get(e.seq),
+        )
+        for e in events
+        if e.kind == "emergency"
+    ]
+
     alert_events = [e for e in live if e.kind == "alert"]
     grouped: dict[tuple[datetime, str], list[Event]] = {}
     for e in alert_events:
@@ -230,6 +259,7 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
         measure_gaps=measure_gaps,
         rest_gaps=rest_gaps,
         voids=[e for e in events if e.kind == "void"],
+        emergencies=emergencies,
         verification=ledger.verify(site.id),
         peak_measured=max((m.apparent_temp for m in measurements if m.void is None), default=None),
         max_level_name=rules.stage_by_level(max_level).name,
@@ -407,6 +437,7 @@ def render_pdf(report: DailyReport) -> bytes:
         ["휴식", f"{len(r.rests)}회, 합계 {hm(r.rest_minutes)}"],
         ["작업중지", f"{len(r.stops)}회, 합계 {hm(r.stop_minutes)}"],
         ["알림 발송", f"{r.alerts_total}건" + (f" (실패 {r.alerts_failed}건)" if r.alerts_failed else "")],
+        ["응급", f"{len([e for e in r.emergencies if e.void is None])}건"],
         ["확인 필요", f"{len(r.measure_gaps) + len(r.rest_gaps)}건"],
     ]
     story.append(table(summary, [40, 130]))
@@ -457,6 +488,15 @@ def render_pdf(report: DailyReport) -> bytes:
         story.append(table(rows, [20, 20, 25, 22, 83], [s.flag for s in r.stops]))
     else:
         story.append(Paragraph("작업중지 기록이 없습니다.", body))
+
+    if r.emergencies:
+        story.append(Paragraph("응급 기록", h2))
+        rows = [["시각", "근로자", "판단", "증상", "결과"]] + [
+            [f"{e.time:%H:%M}", e.worker_name, e.triage_label, e.symptoms,
+             f"취소됨: {e.void.payload['reason']}" if e.void else (e.outcome or "결과 미기록")]
+            for e in r.emergencies
+        ]
+        story.append(table(rows, [15, 25, 38, 62, 30], [e.void is None and e.outcome is None for e in r.emergencies]))
 
     story.append(Paragraph("단계 변화", h2))
     if r.stages:

@@ -60,7 +60,7 @@ def _default_fetch(url: str, timeout: float = 10.0) -> str:
 class KmaClient:
     def __init__(self, service_key: str, fetch: Fetch | None = None, cache_ttl: float = 600.0):
         if not service_key:
-            raise WeatherError("기상청 API 서비스키가 없습니다. ONSWIM_KMA_SERVICE_KEY를 설정하세요.")
+            raise WeatherError("기상청 API 서비스키가 없습니다. ONSWIM_DATA_GO_KR_KEY를 설정하세요.")
         # 공공데이터포털은 인코딩 키와 디코딩 키를 함께 줍니다. 이중 인코딩을 막으려고 디코딩해 둡니다.
         self._key = unquote(service_key) if "%" in service_key else service_key
         self._fetch = fetch or _default_fetch

@@ -98,6 +98,14 @@ def run(
 
         engine.tick(site, now)
 
+        # 15:20 근로자 한 명이 어지럼을 호소 → 반장이 응급 버튼으로 증상 체크, 16:30 병원 진료로 결과 기록
+        if now == at_kst(day, time(15, 20)):
+            emergency, _ = engine.record_emergency(
+                site, now, ["dizzy", "nausea"], worker_name="근로자12", by=foreman
+            )
+        if now == at_kst(day, time(16, 30)):
+            engine.record_emergency_outcome(site, now, emergency.seq, "hospital", by=foreman)
+
         # 반장: 휴식 알림 시각이 지났으면 단체 휴식, 20분 뒤 종료
         state = engine.day_state(site, day)
         timer = engine.timer(state)
@@ -127,6 +135,10 @@ def describe(event: Event) -> str:
         return f"{t} 작업중지 시작: {p['reason']} ({p['headcount']}명{', 자동' if p.get('auto') else ''})"
     if event.kind == "stop_end":
         return f"{t} 작업중지 종료 ({p['minutes']}분)"
+    if event.kind == "emergency":
+        return f"{t} 응급 기록: {p['worker_name']} · {p['triage_label']} ({', '.join(p['labels'])})"
+    if event.kind == "emergency_outcome":
+        return f"{t} 응급 결과: {p['label']}"
     if event.kind == "checkin":
         return f"{t} 출역 {p['name']}"
     if event.kind == "alert":

@@ -20,8 +20,9 @@ from fastapi.templating import Jinja2Templates
 
 from ..config import Settings
 from ..correction import SITE_TYPES, site_type_label
+from ..emergency import OUTCOMES, RED_FLAGS, WATCH, ErProvider, make_er_provider, recommend, sms_119_body
 from ..engine import Engine
-from ..notify import LogNotifier, Notifier
+from ..notify import Notifier, make_notifier
 from ..report import ALERT_LABELS, LANGUAGE_LABELS, build_report, hm, render_html, render_pdf
 from ..rules import load_ruleset
 from ..store import (
@@ -31,6 +32,7 @@ from ..store import (
     find_worker_by_phone,
     get_site,
     get_site_by_token,
+    get_worker,
     list_sites,
     list_workers,
     mask_phone,
@@ -49,12 +51,14 @@ def create_app(
     engine: Engine | None = None,
     clock: Callable[[], datetime] = now_kst,
     notifier: Notifier | None = None,
+    er_provider: ErProvider | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
+    er_provider = er_provider or make_er_provider(settings.er, settings.kma_service_key)
     if engine is None:
         conn = connect(settings.db_path)
         provider = make_provider(settings.weather, settings.kma_service_key)
-        engine = Engine(conn, provider, load_ruleset(settings.ruleset), notifier or LogNotifier())
+        engine = Engine(conn, provider, load_ruleset(settings.ruleset), notifier or make_notifier(settings))
     lock = threading.Lock()
 
     @contextlib.asynccontextmanager
@@ -110,6 +114,10 @@ def create_app(
     def checkin_url(request: Request, token: str) -> str:
         base = settings.public_url or str(request.base_url).rstrip("/")
         return f"{base}/c/{token}"
+
+    def emergency_url(request: Request, token: str) -> str:
+        base = settings.public_url or str(request.base_url).rstrip("/")
+        return f"{base}/e/{token}"
 
     # ------------------------------------------------------------------ 현장
 
@@ -172,6 +180,7 @@ def create_app(
             alert_count=len(alerts),
             worker_count=len([w for w in workers if w.role == "worker"]),
             checkin_link=checkin_url(request, site.checkin_token),
+            emergency_link=emergency_url(request, site.checkin_token),
         )
 
     @app.get("/api/sites/{site_id}/status")
@@ -352,6 +361,21 @@ def create_app(
             set_worker_active(engine.conn, worker_id, False)
         return RedirectResponse(f"/sites/{site_id}/workers?msg={quote('명단에서 뺐습니다.')}", 303)
 
+    @app.post("/sites/{site_id}/workers/{worker_id}/test")
+    def test_message(site_id: int, worker_id: int):
+        url = f"/sites/{site_id}/workers"
+        with lock:
+            site = site_or_404(site_id)
+            try:
+                worker = get_worker(engine.conn, worker_id)
+            except KeyError:
+                raise HTTPException(404) from None
+            event = engine.send_test(site, worker, clock())
+        if event is not None and event.payload["ok"]:
+            return RedirectResponse(f"{url}?msg={quote(worker.name + ' 님께 테스트 메시지를 보냈습니다.')}", 303)
+        error = event.payload.get("error") if event else "발송하지 못했습니다"
+        return RedirectResponse(f"{url}?err={quote('발송 실패: ' + str(error))}", 303)
+
     @app.get("/sites/{site_id}/qr.svg")
     def qr(request: Request, site_id: int):
         import segno
@@ -387,6 +411,70 @@ def create_app(
                             err="등록되지 않은 번호입니다. 반장이나 안전관리자에게 등록을 요청하세요.")
             engine.check_in(site, worker, now)
         return page(request, "checkin.html", site=site, done=worker, now=now)
+
+    # ------------------------------------------------------------- 응급 버튼
+
+    def emergency_site(token: str):
+        site = get_site_by_token(engine.conn, token)
+        if site is None:
+            raise HTTPException(404, "현장을 찾을 수 없습니다.")
+        return site
+
+    def emergency_page(request: Request, site, **context) -> HTMLResponse:
+        symptoms = context.get("symptoms", [])
+        context.setdefault("sms_body", sms_119_body(site.name, site.address, site.lat, site.lon, symptoms))
+        return page(
+            request, "emergency.html", site=site, red_flags=RED_FLAGS, watch=WATCH, outcomes=OUTCOMES,
+            er_demo=er_provider.name == "demo", **context,
+        )
+
+    @app.get("/e/{token}", response_class=HTMLResponse)
+    def emergency_form(request: Request, token: str):
+        with lock:
+            site = emergency_site(token)
+        return emergency_page(request, site)
+
+    @app.post("/e/{token}", response_class=HTMLResponse)
+    async def emergency_submit(request: Request, token: str):
+        form = await request.form()
+        symptoms = [str(s) for s in form.getlist("symptoms")]
+        worker_name = str(form.get("worker_name", ""))
+        by = str(form.get("by", ""))
+        now = clock()
+
+        def record():
+            with lock:
+                site = emergency_site(token)
+                event, result = engine.record_emergency(site, now, symptoms, worker_name=worker_name, by=by)
+            return site, event, result
+
+        try:
+            site, event, result = await run_in_threadpool(record)
+        except ValueError as exc:
+            with lock:
+                site = emergency_site(token)
+            return emergency_page(request, site, err=str(exc), symptoms=symptoms)
+
+        try:
+            rooms = await run_in_threadpool(er_provider.nearby, site.lat, site.lon, 5)
+            er_error = None
+        except Exception as exc:  # 응급실 조회가 실패해도 119 안내와 응급조치는 보여줍니다
+            log.warning("응급실 조회 실패: %s", exc)
+            rooms, er_error = [], str(exc)
+        return emergency_page(
+            request, site, event=event, result=result, symptoms=symptoms, rooms=rooms,
+            best=recommend(rooms), er_error=er_error,
+        )
+
+    @app.post("/e/{token}/{seq}/outcome", response_class=HTMLResponse)
+    def emergency_outcome(request: Request, token: str, seq: int, outcome: str = Form(""), by: str = Form("")):
+        with lock:
+            site = emergency_site(token)
+            try:
+                engine.record_emergency_outcome(site, clock(), seq, outcome, by=by)
+            except ValueError as exc:
+                return emergency_page(request, site, err=str(exc))
+        return emergency_page(request, site, msg=f"결과를 기록했습니다: {OUTCOMES[outcome]}")
 
     # --------------------------------------------------------------- 리포트
 

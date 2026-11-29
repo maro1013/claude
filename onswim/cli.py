@@ -28,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("tick", help="모든 현장을 한 번 판정 (cron 등 외부 스케줄러용)")
 
+    sub.add_parser("templates", help="카카오 알림톡에 등록할 템플릿 문안 출력")
+
     rep = sub.add_parser("report", help="하루 증빙 리포트 저장")
     rep.add_argument("--site", type=int, required=True)
     rep.add_argument("--date", type=date.fromisoformat, required=True)
@@ -43,6 +45,15 @@ def main(argv: list[str] | None = None) -> int:
         from .web.app import create_app
 
         uvicorn.run(create_app(settings), host=args.host, port=args.port)
+        return 0
+
+    if args.command == "templates":
+        from .notify import TEMPLATES, variables_of
+
+        for kind, text in TEMPLATES["ko"].items():
+            print(f"## {kind}  (변수: {', '.join(variables_of(kind))})")
+            print(text)
+            print()
         return 0
 
     if args.command == "simulate":
@@ -98,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _engine(settings: Settings):
     from .engine import Engine
-    from .notify import LogNotifier
+    from .notify import make_notifier
     from .rules import load_ruleset
     from .store import connect
     from .weather import make_provider
@@ -107,7 +118,7 @@ def _engine(settings: Settings):
         connect(settings.db_path),
         make_provider(settings.weather, settings.kma_service_key),
         load_ruleset(settings.ruleset),
-        LogNotifier(),
+        make_notifier(settings),
     )
 
 

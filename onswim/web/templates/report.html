@@ -50,6 +50,7 @@
     <div><b>{{ r.rests|length }}회</b><span>휴식 · 합계 {{ r.rest_minutes|hm }}</span></div>
     <div><b>{{ r.stop_minutes|hm }}</b><span>작업중지 {{ r.stops|length }}회</span></div>
     <div><b>{{ r.alerts_total }}건</b><span>알림 발송{% if r.alerts_failed %} · 실패 {{ r.alerts_failed }}{% endif %}</span></div>
+    <div><b>{{ r.emergencies|rejectattr('void')|list|length }}건</b><span>응급</span></div>
   </section>
 
   <h2>확인이 필요한 구간</h2>
@@ -109,6 +110,20 @@
     {% endfor %}
   </table></div>
   {% else %}<p>작업중지 기록이 없습니다.</p>{% endif %}
+
+  {% if r.emergencies %}
+  <h2>응급 기록</h2>
+  <div class="table-wrap"><table>
+    <tr><th>시각</th><th>근로자</th><th>판단</th><th>증상</th><th>기록자</th><th>결과</th></tr>
+    {% for e in r.emergencies %}
+    <tr class="{{ 'void' if e.void else ('flag' if not e.outcome) }}">
+      <td class="num">{{ e.time|clock }}</td><td>{{ e.worker_name }}</td><td>{{ e.triage_label }}</td>
+      <td>{{ e.symptoms }}</td><td>{{ e.by }}</td>
+      <td class="reason">{% if e.void %}취소됨: {{ e.void.payload.reason }}{% else %}{{ e.outcome or '결과 미기록' }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
 
   <h2>단계 변화</h2>
   {% if r.stages %}
