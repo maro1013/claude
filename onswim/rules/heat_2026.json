@@ -1,0 +1,41 @@
+{
+  "version": "2026",
+  "source": "고용노동부 폭염 단계별 작업 지침(2026), 산업안전보건기준에 관한 규칙(휴식 의무 2025.7.17 시행)",
+  "season": {"start": "05-15", "end": "09-30"},
+  "stages": [
+    {
+      "level": 1,
+      "min_apparent_temp": 31,
+      "name": "예방조치",
+      "mandatory": true,
+      "action": "물·그늘·휴식 공간을 갖추고 온열질환 예방조치를 합니다."
+    },
+    {
+      "level": 2,
+      "min_apparent_temp": 33,
+      "name": "휴식 의무",
+      "mandatory": true,
+      "action": "2시간마다 20분 이상 휴식을 줍니다."
+    },
+    {
+      "level": 3,
+      "min_apparent_temp": 35,
+      "name": "오후 작업중지 권고",
+      "mandatory": false,
+      "action": "14~17시 옥외작업을 중지합니다."
+    },
+    {
+      "level": 4,
+      "min_apparent_temp": 38,
+      "name": "작업중지 권고",
+      "mandatory": false,
+      "action": "긴급조치 외 옥외작업을 중지합니다."
+    }
+  ],
+  "rest": {"from_level": 2, "every_minutes": 120, "min_minutes": 20},
+  "stop": {
+    "afternoon_from_level": 3,
+    "afternoon_window": ["14:00", "17:00"],
+    "all_day_from_level": 4
+  }
+}
