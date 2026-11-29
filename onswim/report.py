@@ -14,7 +14,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from .correction import site_type_label
 from .engine import Engine
 from .ledger import Event, Verification
-from .store import Site
+from .store import Site, worker_names
 from .timeutil import KST, at_kst
 
 ALERT_LABELS = {
@@ -72,9 +72,7 @@ class AlertRow:
 class EmergencyRow:
     seq: int
     time: datetime
-    worker_name: str
-    triage_label: str
-    symptoms: str
+    advice_label: str
     by: str
     outcome: str | None
     void: Event | None
@@ -103,12 +101,14 @@ class DailyReport:
     stages: list[tuple[datetime, str, float]]
     measurements: list[MeasurementRow]
     rests: list[SpanRow]
-    stops: list[SpanRow]
+    stops: list[SpanRow]  # 반장이 확인한 실제 작업중지
+    advisories: list[SpanRow]  # 지침상 작업중지 권고 구간 (자동)
     alerts: list[AlertRow]
     alerts_total: int
     alerts_failed: int
     measure_gaps: list[Finding]
     rest_gaps: list[Finding]
+    stop_gaps: list[Finding]
     voids: list[Event]
     emergencies: list[EmergencyRow]
     verification: Verification
@@ -125,6 +125,14 @@ class DailyReport:
         return sum(s.minutes or 0 for s in self.stops)
 
     @property
+    def advisory_minutes(self) -> int:
+        return sum(a.minutes or 0 for a in self.advisories)
+
+    @property
+    def findings(self) -> list[Finding]:
+        return sorted(self.measure_gaps + self.rest_gaps + self.stop_gaps, key=lambda f: f.start)
+
+    @property
     def valid_measurements(self) -> list[MeasurementRow]:
         return [m for m in self.measurements if m.void is None]
 
@@ -139,9 +147,16 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
     work_end = at_kst(day, site.work_end)
     day_end = min(work_end, now) if day == now.date() else work_end
 
-    # 출역
+    # 출역: 원장에는 근로자 번호만 있으므로 이름·언어는 명단에서 찾습니다
+    names = worker_names(engine.conn, site.id)
     checkins = [e for e in live if e.kind == "checkin"]
-    languages = Counter(e.payload.get("language", "ko") for e in checkins)
+    languages = Counter(
+        row[0]
+        for row in engine.conn.execute(
+            f"SELECT language FROM workers WHERE id IN ({','.join('?' * len(checkins))})",
+            [int(e.payload["worker_id"]) for e in checkins],
+        )
+    ) if checkins else Counter()
 
     # 단계
     stage_events = [e for e in live if e.kind == "stage"]
@@ -167,6 +182,7 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
 
     rests = _spans(live, "rest_start", "rest_end", rules.rest_min_minutes, is_rest=True)
     stops = _spans(live, "stop_start", "stop_end", None, is_rest=False)
+    advisories = _spans(live, "stop_advised_start", "stop_advised_end", None, is_rest=False)
 
     # 알림: 같은 시각·같은 종류끼리 묶음
     outcomes = {int(e.payload["target_seq"]): e.payload["label"] for e in live if e.kind == "emergency_outcome"}
@@ -174,9 +190,7 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
         EmergencyRow(
             seq=e.seq,
             time=e.occurred_at,
-            worker_name=e.payload.get("worker_name") or "이름 미입력",
-            triage_label=e.payload["triage_label"],
-            symptoms=", ".join(e.payload["labels"]),
+            advice_label=e.payload["advice_label"],
             by=e.payload.get("by", ""),
             outcome=outcomes.get(e.seq),
             void=voided.get(e.seq),
@@ -191,8 +205,8 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
         grouped.setdefault((e.occurred_at, e.payload["alert"]), []).append(e)
     alerts = []
     for (t, kind), items in sorted(grouped.items(), key=lambda kv: kv[0][0]):
-        names = [i.payload["name"] for i in items]
-        sample = ", ".join(names[:3]) + (f" 외 {len(names) - 3}명" if len(names) > 3 else "")
+        who = [names.get(int(i.payload["worker_id"]), "알 수 없음") for i in items]
+        sample = ", ".join(who[:3]) + (f" 외 {len(who) - 3}명" if len(who) > 3 else "")
         alerts.append(
             AlertRow(
                 time=t,
@@ -232,6 +246,17 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
         if span_end - cursor > rest_limit:
             rest_gaps.append(Finding("휴식 없이 2시간 초과 작업", cursor, span_end, _minutes(span_end - cursor)))
 
+    # 이행 점검 3: 작업중지 권고 구간인데 실제 중지 확인이 없는 시간
+    stop_gaps = []
+    for a in advisories:
+        a_end = a.end or day_end
+        covered = sum(
+            max(0.0, (min(a_end, s.end or day_end) - max(a.start, s.start)).total_seconds()) for s in stops
+        )
+        uncovered = _minutes(a_end - a.start) - round(covered / 60)
+        if uncovered > 10:
+            stop_gaps.append(Finding("작업중지 권고 구간에 중지 확인 없음", a.start, a_end, uncovered))
+
     notes = []
     if day == now.date() and now < work_end:
         notes.append(f"{now:%H:%M} 기준 중간 리포트입니다. 작업 종료 뒤 다시 생성하세요.")
@@ -253,11 +278,13 @@ def build_report(engine: Engine, site: Site, day: date, now: datetime | None = N
         measurements=measurements,
         rests=rests,
         stops=stops,
+        advisories=advisories,
         alerts=alerts,
         alerts_total=len(alert_events),
         alerts_failed=sum(a.failed for a in alerts),
         measure_gaps=measure_gaps,
         rest_gaps=rest_gaps,
+        stop_gaps=stop_gaps,
         voids=[e for e in events if e.kind == "void"],
         emergencies=emergencies,
         verification=ledger.verify(site.id),
@@ -291,7 +318,7 @@ def _span_row(start: Event, end: Event | None, min_minutes: int | None, is_rest:
         else:
             detail, flag = "충족", False
     else:
-        detail = start.payload.get("reason", "") + (" (자동 기록)" if start.payload.get("auto") else "")
+        detail = start.payload.get("reason", "")
         flag = minutes is None
     return SpanRow(
         start_seq=start.seq,
@@ -435,15 +462,16 @@ def render_pdf(report: DailyReport) -> bytes:
         ["출역", f"{r.checkins}명 (60세 이상 {r.elderly}명, 투입 첫 주 {r.first_week}명)"],
         ["측정", f"{len(r.valid_measurements)}회" + (f", 최고 {r.peak_measured:.1f}℃" if r.peak_measured else "")],
         ["휴식", f"{len(r.rests)}회, 합계 {hm(r.rest_minutes)}"],
-        ["작업중지", f"{len(r.stops)}회, 합계 {hm(r.stop_minutes)}"],
+        ["작업중지 확인", f"{len(r.stops)}회, 합계 {hm(r.stop_minutes)}"],
+        ["작업중지 권고 구간", f"{len(r.advisories)}회, 합계 {hm(r.advisory_minutes)}"],
         ["알림 발송", f"{r.alerts_total}건" + (f" (실패 {r.alerts_failed}건)" if r.alerts_failed else "")],
         ["응급", f"{len([e for e in r.emergencies if e.void is None])}건"],
-        ["확인 필요", f"{len(r.measure_gaps) + len(r.rest_gaps)}건"],
+        ["확인 필요", f"{len(r.findings)}건"],
     ]
     story.append(table(summary, [40, 130]))
 
     story.append(Paragraph("확인이 필요한 구간", h2))
-    findings = r.measure_gaps + r.rest_gaps
+    findings = r.findings
     if findings:
         rows = [["구분", "구간", "길이"]] + [
             [f.title, f"{f.start:%H:%M}~{f.end:%H:%M}", hm(f.minutes)] for f in findings
@@ -478,25 +506,36 @@ def render_pdf(report: DailyReport) -> bytes:
     else:
         story.append(Paragraph("휴식 기록이 없습니다.", body))
 
-    story.append(Paragraph("작업중지 기록", h2))
+    story.append(Paragraph("작업중지 기록 (반장 확인)", h2))
     if r.stops:
-        rows = [["시작", "종료", "시간", "대상 인원", "사유"]] + [
+        rows = [["시작", "종료", "시간", "대상 인원", "확인자", "사유"]] + [
             [f"{s.start:%H:%M}", s.end.strftime("%H:%M") if s.end else "진행 중",
-             hm(s.minutes) if s.minutes is not None else "—", f"{s.headcount}명", s.detail]
+             hm(s.minutes) if s.minutes is not None else "—", f"{s.headcount}명", s.by, s.detail]
             for s in r.stops
         ]
-        story.append(table(rows, [20, 20, 25, 22, 83], [s.flag for s in r.stops]))
+        story.append(table(rows, [18, 18, 22, 20, 30, 62], [s.flag for s in r.stops]))
     else:
-        story.append(Paragraph("작업중지 기록이 없습니다.", body))
+        story.append(Paragraph("확인된 작업중지 기록이 없습니다.", body))
+
+    if r.advisories:
+        story.append(Paragraph("작업중지 권고 구간 (지침 기준, 자동)", h2))
+        rows = [["시작", "종료", "길이", "사유"]] + [
+            [f"{a.start:%H:%M}", a.end.strftime("%H:%M") if a.end else "진행 중",
+             hm(a.minutes) if a.minutes is not None else "—", a.detail]
+            for a in r.advisories
+        ]
+        story.append(table(rows, [20, 20, 25, 105]))
+        story.append(Paragraph("권고 구간은 지침상 중지가 권고된 시간이며, 실제 중지 여부는 위의 확인 기록으로만 판단합니다.", small))
 
     if r.emergencies:
-        story.append(Paragraph("응급 기록", h2))
-        rows = [["시각", "근로자", "판단", "증상", "결과"]] + [
-            [f"{e.time:%H:%M}", e.worker_name, e.triage_label, e.symptoms,
+        story.append(Paragraph("응급 버튼 사용", h2))
+        rows = [["시각", "안내", "기록자", "결과"]] + [
+            [f"{e.time:%H:%M}", e.advice_label, e.by,
              f"취소됨: {e.void.payload['reason']}" if e.void else (e.outcome or "결과 미기록")]
             for e in r.emergencies
         ]
-        story.append(table(rows, [15, 25, 38, 62, 30], [e.void is None and e.outcome is None for e in r.emergencies]))
+        story.append(table(rows, [18, 62, 40, 50], [e.void is None and e.outcome is None for e in r.emergencies]))
+        story.append(Paragraph("증상과 근로자 이름은 저장하지 않습니다.", small))
 
     story.append(Paragraph("단계 변화", h2))
     if r.stages:
@@ -533,8 +572,9 @@ def render_pdf(report: DailyReport) -> bytes:
     story.append(Spacer(1, 4 * mm))
     story.append(
         Paragraph(
-            "온쉼은 판단을 돕는 보조 도구이며, 작업중지와 휴식 부여의 최종 판단과 책임은 사업주에게 있습니다. "
-            "기상청 자료를 현장 실측으로 보정한 값이며 추정 WBGT는 참고값입니다.",
+            "온쉼은 기록과 알림을 돕는 도구이며, 작업중지와 휴식 부여의 판단과 책임은 사업주에게 있습니다. "
+            "이 기록은 현장에서 입력하고 확인한 내용이며, 자동 항목(단계, 권고 구간, 알림)은 따로 표시했습니다. "
+            "기상 자료 출처: 기상청 단기예보 조회서비스(공공데이터포털). 추정 WBGT는 참고값입니다.",
             small,
         )
     )

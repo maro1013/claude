@@ -48,13 +48,13 @@
     <div><b>{{ r.checkins }}명</b><span>출역 · 60세 이상 {{ r.elderly }} · 첫 주 {{ r.first_week }}</span></div>
     <div><b>{{ r.valid_measurements|length }}회</b><span>측정{% if r.peak_measured %} · 최고 {{ '%.1f'|format(r.peak_measured) }}℃{% endif %}</span></div>
     <div><b>{{ r.rests|length }}회</b><span>휴식 · 합계 {{ r.rest_minutes|hm }}</span></div>
-    <div><b>{{ r.stop_minutes|hm }}</b><span>작업중지 {{ r.stops|length }}회</span></div>
+    <div><b>{{ r.stop_minutes|hm }}</b><span>작업중지 확인 {{ r.stops|length }}회 · 권고 구간 {{ r.advisory_minutes|hm }}</span></div>
     <div><b>{{ r.alerts_total }}건</b><span>알림 발송{% if r.alerts_failed %} · 실패 {{ r.alerts_failed }}{% endif %}</span></div>
     <div><b>{{ r.emergencies|rejectattr('void')|list|length }}건</b><span>응급</span></div>
   </section>
 
   <h2>확인이 필요한 구간</h2>
-  {% set findings = r.measure_gaps + r.rest_gaps %}
+  {% set findings = r.findings %}
   {% if findings %}
   <div class="table-wrap"><table>
     <tr><th>구분</th><th>구간</th><th>길이</th></tr>
@@ -97,32 +97,46 @@
   </table></div>
   {% else %}<p>휴식 기록이 없습니다.</p>{% endif %}
 
-  <h2>작업중지 기록</h2>
+  <h2>작업중지 기록 (반장 확인)</h2>
   {% if r.stops %}
   <div class="table-wrap"><table>
-    <tr><th>시작</th><th>종료</th><th>시간</th><th>대상 인원</th><th>사유</th></tr>
+    <tr><th>시작</th><th>종료</th><th>시간</th><th>대상 인원</th><th>확인자</th><th>사유</th></tr>
     {% for s in r.stops %}
     <tr class="{{ 'flag' if s.flag }}">
       <td class="num">{{ s.start|clock }}</td><td class="num">{{ s.end|clock if s.end else '진행 중' }}</td>
       <td class="num">{{ s.minutes|hm if s.minutes is not none else '—' }}</td>
-      <td class="num">{{ s.headcount }}명</td><td>{{ s.detail }}</td>
+      <td class="num">{{ s.headcount }}명</td><td>{{ s.by }}</td><td>{{ s.detail }}</td>
     </tr>
     {% endfor %}
   </table></div>
-  {% else %}<p>작업중지 기록이 없습니다.</p>{% endif %}
+  {% else %}<p>확인된 작업중지 기록이 없습니다.</p>{% endif %}
+
+  {% if r.advisories %}
+  <h2>작업중지 권고 구간 (지침 기준, 자동)</h2>
+  <div class="table-wrap"><table>
+    <tr><th>시작</th><th>종료</th><th>길이</th><th>사유</th></tr>
+    {% for a in r.advisories %}
+    <tr>
+      <td class="num">{{ a.start|clock }}</td><td class="num">{{ a.end|clock if a.end else '진행 중' }}</td>
+      <td class="num">{{ a.minutes|hm if a.minutes is not none else '—' }}</td><td>{{ a.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  <p class="meta">권고 구간은 지침상 중지가 권고된 시간이며, 실제 중지 여부는 위의 확인 기록으로만 판단합니다.</p>
+  {% endif %}
 
   {% if r.emergencies %}
-  <h2>응급 기록</h2>
+  <h2>응급 버튼 사용</h2>
   <div class="table-wrap"><table>
-    <tr><th>시각</th><th>근로자</th><th>판단</th><th>증상</th><th>기록자</th><th>결과</th></tr>
+    <tr><th>시각</th><th>안내</th><th>기록자</th><th>결과</th></tr>
     {% for e in r.emergencies %}
     <tr class="{{ 'void' if e.void else ('flag' if not e.outcome) }}">
-      <td class="num">{{ e.time|clock }}</td><td>{{ e.worker_name }}</td><td>{{ e.triage_label }}</td>
-      <td>{{ e.symptoms }}</td><td>{{ e.by }}</td>
+      <td class="num">{{ e.time|clock }}</td><td>{{ e.advice_label }}</td><td>{{ e.by }}</td>
       <td class="reason">{% if e.void %}취소됨: {{ e.void.payload.reason }}{% else %}{{ e.outcome or '결과 미기록' }}{% endif %}</td>
     </tr>
     {% endfor %}
   </table></div>
+  <p class="meta">증상과 근로자 이름은 저장하지 않습니다.</p>
   {% endif %}
 
   <h2>단계 변화</h2>
@@ -157,8 +171,9 @@
   <p class="meta">{{ e.recorded_at|clock }} {{ e.payload.target_seq }}번 기록 취소 ({{ e.payload.by }}): {{ e.payload.reason }}</p>
   {% endfor %}
 
-  <p class="disclaimer">온쉼은 판단을 돕는 보조 도구이며, 작업중지와 휴식 부여의 최종 판단과 책임은 사업주에게 있습니다.
-    기상청 자료를 현장 실측으로 보정한 값이며 추정 WBGT는 참고값입니다.</p>
+  <p class="disclaimer">온쉼은 기록과 알림을 돕는 도구이며, 작업중지와 휴식 부여의 판단과 책임은 사업주에게 있습니다.
+    이 기록은 현장에서 입력하고 확인한 내용이며, 자동 항목(단계, 권고 구간, 알림)은 따로 표시했습니다.
+    기상 자료 출처: 기상청 단기예보 조회서비스(공공데이터포털). 추정 WBGT는 참고값입니다.</p>
 </main>
 </body>
 </html>

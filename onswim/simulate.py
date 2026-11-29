@@ -98,11 +98,18 @@ def run(
 
         engine.tick(site, now)
 
-        # 15:20 근로자 한 명이 어지럼을 호소 → 반장이 응급 버튼으로 증상 체크, 16:30 병원 진료로 결과 기록
+        # 반장: 작업중지 권고 알림을 받으면 현장을 멈추고 확인 기록, 권고가 끝나면 재개 기록
+        state = engine.day_state(site, day)
+        if state.open_advisory is not None and state.open_stop is None:
+            if state.open_rest is not None:
+                engine.end_rest(site, now, by=foreman)
+            engine.start_stop(site, now, reason=state.open_advisory.payload["reason"], by=foreman)
+        elif state.open_advisory is None and state.open_stop is not None:
+            engine.end_stop(site, now, by=foreman)
+
+        # 15:20 근로자 한 명이 어지럼을 호소 → 반장이 응급 버튼으로 위급 신호 체크, 16:30 병원 진료로 결과 기록
         if now == at_kst(day, time(15, 20)):
-            emergency, _ = engine.record_emergency(
-                site, now, ["dizzy", "nausea"], worker_name="근로자12", by=foreman
-            )
+            emergency, _ = engine.record_emergency(site, now, ["dizzy", "nausea"], by=foreman)
         if now == at_kst(day, time(16, 30)):
             engine.record_emergency_outcome(site, now, emergency.seq, "hospital", by=foreman)
 
@@ -131,18 +138,22 @@ def describe(event: Event) -> str:
         return f"{t} 휴식 시작 ({p['headcount']}명)"
     if event.kind == "rest_end":
         return f"{t} 휴식 종료 ({p['minutes']}분)"
+    if event.kind == "stop_advised_start":
+        return f"{t} 작업중지 권고 구간 시작: {p['reason']} (자동)"
+    if event.kind == "stop_advised_end":
+        return f"{t} 작업중지 권고 구간 끝 ({p['minutes']}분)"
     if event.kind == "stop_start":
-        return f"{t} 작업중지 시작: {p['reason']} ({p['headcount']}명{', 자동' if p.get('auto') else ''})"
+        return f"{t} 작업중지 확인: {p['reason']} ({p['headcount']}명, {p['by']})"
     if event.kind == "stop_end":
-        return f"{t} 작업중지 종료 ({p['minutes']}분)"
+        return f"{t} 작업 재개 ({p['minutes']}분 중지)"
     if event.kind == "emergency":
-        return f"{t} 응급 기록: {p['worker_name']} · {p['triage_label']} ({', '.join(p['labels'])})"
+        return f"{t} 응급 버튼: {p['advice_label']} ({p['by']})"
     if event.kind == "emergency_outcome":
         return f"{t} 응급 결과: {p['label']}"
     if event.kind == "checkin":
-        return f"{t} 출역 {p['name']}"
+        return f"{t} 출역 근로자 #{p['worker_id']}"
     if event.kind == "alert":
-        return f"{t} 알림 [{p['alert']}] → {p['name']}"
+        return f"{t} 알림 [{p['alert']}] → 근로자 #{p['worker_id']}"
     return f"{t} {event.kind}"
 
 
@@ -161,7 +172,7 @@ def summarize(events: list[Event]) -> list[str]:
             if key not in alert_groups:
                 alert_groups[key] = []
                 order.append(("alert", key))
-            alert_groups[key].append(e.payload["name"])
+            alert_groups[key].append(str(e.payload["worker_id"]))
             continue
         order.append(("event", e))
     if checkins:

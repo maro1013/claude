@@ -127,9 +127,12 @@ def test_engine_records_emergency_and_alerts_leads():
     engine = Engine(conn, DemoProvider(daily_variation=False), load_ruleset(), notifier)
     site = seed_demo_site(conn, DAY)
     now = at_kst(DAY, time(15, 20))
-    event, result = engine.record_emergency(site, now, ["unconscious"], worker_name="근로자12", by="반장 김")
-    assert result.level == "call119" and event.payload["triage_label"] == "열사병 의심(즉시 119)"
-    assert len(notifier.sent) == 2 and "열사병 의심" in notifier.sent[0].text
+    event, result = engine.record_emergency(site, now, ["unconscious"], by="반장 김")
+    assert result.level == "call119"
+    # 건강정보를 남기지 않음: 증상·이름 없이 안내 종류와 기록자만
+    assert event.payload == {"advice": "call119", "advice_label": "위급 신호 있음 · 119 신고 안내", "by": "반장 김"}
+    assert len(notifier.sent) == 2 and "위급 신호 있음" in notifier.sent[0].text
+    assert "의식" not in notifier.sent[0].text
     engine.record_emergency_outcome(site, now, event.seq, "transported")
     with pytest.raises(ValueError, match="이미"):
         engine.record_emergency_outcome(site, now, event.seq, "recovered")
@@ -141,7 +144,7 @@ def test_simulated_report_has_emergency():
     sim = run(DAY)
     report = build_report(sim.engine, sim.site, DAY, now=at_kst(DAY, time(18, 30)))
     [row] = report.emergencies
-    assert (row.time.strftime("%H:%M"), row.worker_name, row.outcome) == ("15:20", "근로자12", "병원 진료")
+    assert (row.time.strftime("%H:%M"), row.advice_label, row.outcome) == ("15:20", "위급 신호 없음 · 휴식·관찰 안내", "병원 진료")
     assert sim.engine.ledger.verify(sim.site.id).ok
 
 
@@ -180,8 +183,9 @@ def test_emergency_page_flow(app_factory):
         assert "증상을 하나 이상" in client.post(f"/e/{site.checkin_token}", data={}).text
 
         result = client.post(f"/e/{site.checkin_token}",
-                             data={"symptoms": ["dizzy", "hot_dry_skin"], "worker_name": "근로자12", "by": "반장 김"})
-        assert "열사병 의심 · 지금 119에 신고하세요" in result.text
+                             data={"symptoms": ["dizzy", "hot_dry_skin"], "by": "반장 김"})
+        assert "위급 신호가 있습니다 · 지금 119에 신고하세요" in result.text
+        assert "열사병" not in result.text  # 질환명을 판정하지 않음
         assert "데모 지역응급의료센터 B (가상)" in result.text and "병상 있는 가장 가까운 곳" in result.text
         assert "map.kakao.com/link/to/" in result.text
 
@@ -190,7 +194,7 @@ def test_emergency_page_flow(app_factory):
         assert "결과를 기록했습니다: 119 이송" in done.text
 
         dash = client.get(f"/sites/{site.id}").text
-        assert "응급 버튼" in dash and "열사병 의심(즉시 119)" in dash
+        assert "응급 버튼" in dash and "위급 신호 있음 · 119 신고 안내" in dash
         assert client.get(f"/e/nope").status_code == 404
 
 
