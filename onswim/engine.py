@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from .correction import Correction, compute_correction
+from .emergency import OUTCOMES, SYMPTOMS, Triage, triage
 from .ledger import Event, Ledger
-from .notify import LogNotifier, Notifier, render
+from .notify import LogNotifier, Notifier, OutgoingMessage, SendResult, render
 from .rules import DayPlan, Requirement, RuleSet, estimate_crossing, plan_day
 from .store import Site, Worker, get_worker, list_workers, mask_phone
 from .thermal import apparent_temp_summer, estimate_wbgt
@@ -22,6 +24,7 @@ from .timeutil import KST, at_kst
 from .weather import WeatherPoint, WeatherProvider
 
 LEAD_ROLES = ("foreman", "manager")
+MAX_SEND_ATTEMPTS = 3  # 발송 실패 시 다음 판정 때 다시 시도하는 최대 횟수
 
 
 @dataclass(frozen=True)
@@ -369,7 +372,7 @@ class Engine:
         target = self.ledger.get(site.id, seq)
         if target is None:
             raise ValueError(f"{seq}번 기록이 없습니다.")
-        if target.kind not in ("measurement", "rest_start", "rest_end", "stop_start", "stop_end", "checkin"):
+        if target.kind not in ("measurement", "rest_start", "rest_end", "stop_start", "stop_end", "checkin", "emergency"):
             raise ValueError("이 기록은 취소할 수 없습니다.")
         if not reason.strip():
             raise ValueError("취소 사유를 입력하세요.")
@@ -385,6 +388,68 @@ class Engine:
             raise ValueError("이미 취소된 기록입니다.")
         return event
 
+    def send_test(self, site: Site, worker: Worker, now: datetime) -> Event | None:
+        """번호 확인용 테스트 메시지. 매번 새로 보냅니다."""
+        written = self._alert(site, now, [worker], "test", f"test:{uuid.uuid4().hex}", {"이름": worker.name})
+        return written[0] if written else None
+
+    def record_emergency(
+        self,
+        site: Site,
+        now: datetime,
+        symptoms: list[str],
+        worker_name: str = "",
+        by: str = "",
+        note: str = "",
+    ) -> tuple[Event, Triage]:
+        """응급 상황을 기록하고 반장·안전관리자에게 바로 알립니다."""
+        result = triage(symptoms)
+        labels = [SYMPTOMS[s] for s in symptoms]
+        event = self.ledger.append(
+            site.id,
+            "emergency",
+            now,
+            {
+                "symptoms": symptoms,
+                "labels": labels,
+                "triage": result.level,
+                "triage_label": result.label,
+                "worker_name": worker_name.strip(),
+                "by": by.strip(),
+                "note": note.strip(),
+            },
+            recorded_at=now,
+        )
+        assert event is not None
+        values = {
+            "시각": f"{now:%H:%M}",
+            "판단": result.label,
+            "증상": ", ".join(labels),
+            "기록자": by.strip() or "미입력",
+        }
+        self._alert(site, now, self.leads(site), "emergency", f"emergency:{event.seq}", values)
+        return event, result
+
+    def record_emergency_outcome(
+        self, site: Site, now: datetime, seq: int, outcome: str, by: str = "", note: str = ""
+    ) -> Event:
+        target = self.ledger.get(site.id, seq)
+        if target is None or target.kind != "emergency":
+            raise ValueError(f"{seq}번 응급 기록이 없습니다.")
+        if outcome not in OUTCOMES:
+            raise ValueError("결과를 고르세요.")
+        event = self.ledger.append(
+            site.id,
+            "emergency_outcome",
+            now,
+            {"target_seq": seq, "outcome": outcome, "label": OUTCOMES[outcome], "by": by.strip(), "note": note.strip()},
+            recorded_at=now,
+            dedupe_key=f"emergency_outcome:{seq}",
+        )
+        if event is None:
+            raise ValueError("이미 결과를 기록했습니다.")
+        return event
+
     # --------------------------------------------------------------- 주기 실행
 
     def tick(self, site: Site, now: datetime) -> list[Event]:
@@ -392,7 +457,7 @@ class Engine:
             return self._tick(site, now.astimezone(KST))
 
     def _tick(self, site: Site, now: datetime) -> list[Event]:
-        written: list[Event] = []
+        written: list[Event] = self._retry_failed(site, now)
         day = now.date()
 
         if not site.in_work_hours(now):
@@ -406,7 +471,7 @@ class Engine:
         state = status.state
         level = status.requirement.stage.level
         rest_from = self.rules.rest_from_level
-        values = {"at": status.apparent_temp}
+        values = {"체감": f"{status.apparent_temp:.0f}"}
         everyone = self._everyone(site, status.present)
         leads = self.leads(site)
 
@@ -427,11 +492,11 @@ class Engine:
             assert stage_event is not None
             written.append(stage_event)
             if state.level < rest_from <= level:
-                written += self._alert(site, now, everyone, "rest_band", f"rest_band:{stage_event.seq}", **values)
+                written += self._alert(site, now, everyone, "rest_band", f"rest_band:{stage_event.seq}", values)
             elif state.level < 1 <= level:
-                written += self._alert(site, now, leads, "caution", f"caution:{day}", **values)
+                written += self._alert(site, now, leads, "caution", f"caution:{day}", values)
             if state.level >= rest_from > level:
-                written += self._alert(site, now, leads, "band_exit", f"band_exit:{stage_event.seq}", **values)
+                written += self._alert(site, now, leads, "band_exit", f"band_exit:{stage_event.seq}", values)
             state = self.day_state(site, day)
 
         # 2) 고위험 근로자 조기 알림
@@ -445,7 +510,7 @@ class Engine:
                 high_risk = [r.worker for r in status.present if r.high_risk]
                 minutes = max(1, round((crossing - now).total_seconds() / 60))
                 written += self._alert(
-                    site, now, high_risk, "early", f"early:{day}", minutes=minutes, threshold=threshold
+                    site, now, high_risk, "early", f"early:{day}", {"분": str(minutes), "기준": f"{threshold:g}"}
                 )
 
         # 3) 작업중지 자동 기록
@@ -455,12 +520,12 @@ class Engine:
             if stop_event is not None:
                 written.append(stop_event)
                 written += self._alert(
-                    site, now, everyone, "stop", f"stop:{stop_event.seq}", reason=req.stop_reason
+                    site, now, everyone, "stop", f"stop:{stop_event.seq}", {"사유": req.stop_reason or ""}
                 )
         elif not req.stop_required and state.open_stop is not None and state.open_stop.payload.get("auto"):
             end_event = self.end_stop(site, now, auto=True)
             written.append(end_event)
-            written += self._alert(site, now, everyone, "stop_end", f"stop_end:{end_event.seq}")
+            written += self._alert(site, now, everyone, "stop_end", f"stop_end:{end_event.seq}", {})
         state = self.day_state(site, day)
 
         # 4) 쉼 타이머
@@ -469,9 +534,9 @@ class Engine:
             key = f"rest_due:{timer.cycle_start.isoformat()}"
             if timer.due_high_risk is not None and now >= timer.due_high_risk:
                 high_risk = [r.worker for r in status.present if r.high_risk]
-                written += self._alert(site, now, high_risk, "rest_due", key, **values)
+                written += self._alert(site, now, high_risk, "rest_due", key, values)
             if timer.due is not None and now >= timer.due:
-                written += self._alert(site, now, everyone, "rest_due", key, **values)
+                written += self._alert(site, now, everyone, "rest_due", key, values)
 
         # 5) 측정 독려 (관리자)
         if level >= 1:
@@ -484,7 +549,7 @@ class Engine:
                 key = None
             if key is not None:
                 managers = [w for w in leads if w.role == "manager"] or leads
-                written += self._alert(site, now, managers, "measure_due", key)
+                written += self._alert(site, now, managers, "measure_due", key, {})
 
         return written
 
@@ -495,21 +560,38 @@ class Engine:
         return list(people.values())
 
     def _alert(
-        self, site: Site, now: datetime, recipients: list[Worker], kind: str, key: str, **values
+        self, site: Site, now: datetime, recipients: list[Worker], kind: str, key: str, values: dict[str, str]
     ) -> list[Event]:
-        written: list[Event] = []
+        """수신자별로 한 번씩만 보냅니다. 실패한 건은 다음 판정 때 최대 3번까지 다시 보냅니다."""
+        pending: list[tuple[Worker, str, int, OutgoingMessage]] = []
         for worker in recipients:
             dedupe = f"{key}:{worker.id}"
-            if self.ledger.has_key(site.id, dedupe):
+            # 이미 보냈거나 실패해 재시도 대기 중이면 건너뜀 (재시도는 _retry_failed가 맡음)
+            if self.ledger.has_key(site.id, dedupe) or self.ledger.has_key(site.id, f"{dedupe}:fail1"):
                 continue
-            text = render(kind, worker.language, site=site.name, **values)
-            result = self.notifier.send(worker.phone, text)
+            variables = {"현장": site.name, **values}
+            text = render(kind, variables, worker.language)
+            pending.append((worker, dedupe, 1, OutgoingMessage(worker.phone, text, kind, variables)))
+        return self._send(site, now, pending)
+
+    def _send(
+        self, site: Site, now: datetime, pending: list[tuple[Worker, str, int, OutgoingMessage]]
+    ) -> list[Event]:
+        if not pending:
+            return []
+        try:
+            results = self.notifier.send_many([m for *_, m in pending])
+        except Exception as exc:  # 발송기 오류로 판정이 멈추지 않게 합니다
+            results = [SendResult(ok=False, channel=self.notifier.channel, error=str(exc)) for _ in pending]
+
+        written: list[Event] = []
+        for (worker, dedupe, attempt, message), result in zip(pending, results):
             event = self.ledger.append(
                 site.id,
                 "alert",
                 now,
                 {
-                    "alert": kind,
+                    "alert": message.kind,
                     "worker_id": worker.id,
                     "name": worker.name,
                     "role": worker.role,
@@ -517,12 +599,43 @@ class Engine:
                     "channel": result.channel,
                     "ok": result.ok,
                     "error": result.error,
-                    "message": text,
+                    "message_id": result.message_id,
+                    "message": message.text,
+                    "variables": message.variables,
+                    "attempt": attempt,
                 },
                 recorded_at=now,
-                dedupe_key=dedupe,
+                dedupe_key=dedupe if result.ok else f"{dedupe}:fail{attempt}",
             )
             if event is not None:
                 written.append(event)
         return written
 
+    def _retry_failed(self, site: Site, now: datetime) -> list[Event]:
+        """오늘 실패한 알림을 다시 보냅니다. 한 건당 최대 MAX_SEND_ATTEMPTS번, 판정 주기마다 한 번."""
+        latest: dict[str, Event] = {}
+        for e in self.ledger.events(site.id, work_date=now.date(), kinds=["alert"]):
+            if e.payload.get("ok") or not e.dedupe_key or ":fail" not in e.dedupe_key:
+                continue
+            base = e.dedupe_key.rsplit(":fail", 1)[0]
+            latest[base] = e  # seq 순이므로 마지막이 최신 시도
+        pending: list[tuple[Worker, str, int, OutgoingMessage]] = []
+        for base, e in latest.items():
+            attempt = int(e.payload.get("attempt", 1))
+            if (
+                e.payload.get("alert") == "test"
+                or attempt >= MAX_SEND_ATTEMPTS
+                or e.occurred_at >= now
+                or self.ledger.has_key(site.id, base)
+            ):
+                continue
+            try:
+                worker = get_worker(self.conn, int(e.payload["worker_id"]))
+            except KeyError:
+                continue
+            if not worker.active:
+                continue
+            message = OutgoingMessage(worker.phone, e.payload["message"], e.payload["alert"],
+                                      dict(e.payload.get("variables") or {}))
+            pending.append((worker, base, attempt + 1, message))
+        return self._send(site, now, pending)

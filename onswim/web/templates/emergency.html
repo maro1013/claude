@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>응급 · {{ site.name }}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="emergency">
+  <p class="sub">온쉼 응급 버튼 · {{ site.name }}</p>
+
+  {% if result %}
+  <section class="triage {{ result.level }}" role="alert">
+    <p class="badge"><span class="dot {{ 'critical' if result.level == 'call119' else 'warning' }}"></span>{{ result.label }}</p>
+    <h1>{{ result.title }}</h1>
+  </section>
+  {% else %}
+  <h1>응급 상황</h1>
+  {% endif %}
+  {% if msg %}<p class="flash ok">{{ msg }}</p>{% endif %}
+  {% if err %}<p class="flash err">{{ err }}</p>{% endif %}
+
+  <a class="call" href="tel:119">119 전화 신고</a>
+  <a class="button wide" href="sms:119?&amp;body={{ sms_body|urlencode }}">119 문자 신고 (위치·증상 자동 입력)</a>
+
+  <section class="card">
+    <h2>119에 알릴 위치</h2>
+    <p class="place">{{ site.name }}<br>{{ site.address or '주소 미입력' }}</p>
+    <p class="sub">위도 {{ '%.5f'|format(site.lat) }} · 경도 {{ '%.5f'|format(site.lon) }}</p>
+  </section>
+
+  {% if result %}
+  <section class="card">
+    <h2>지금 할 일</h2>
+    <ol class="steps">{% for s in result.steps %}<li>{{ s }}</li>{% endfor %}</ol>
+    <p class="sub">판단이 어려우면 119에 전화하세요. 119 상황실에서 응급처치를 안내합니다.</p>
+  </section>
+
+  <section class="card">
+    <h2>가까운 응급실</h2>
+    {% if er_demo %}<p class="sub">데모 데이터입니다. 실제 병원이 아닙니다.</p>{% endif %}
+    {% if er_error %}
+      <p class="flash err">응급실 정보를 가져오지 못했습니다. 119 상황실이 이송 병원을 안내합니다.</p>
+    {% elif rooms %}
+      <ul class="rooms">
+        {% for r in rooms %}
+        <li class="{{ 'best' if best and r.hpid == best.hpid }}">
+          <div class="room-head">
+            <strong>{{ r.name }}</strong>
+            {% if best and r.hpid == best.hpid %}<span class="tag">{{ '병상 있는 가장 가까운 곳' if r.has_beds else '가장 가까운 곳' }}</span>{% endif %}
+          </div>
+          <div class="sub">{{ '%.1f'|format(r.distance_km) }}km ·
+            {% if r.beds is none %}가용 병상 정보 없음{% elif r.beds > 0 %}응급실 가용 병상 {{ r.beds }}{% else %}가용 병상 없음{% endif %}
+            {% if r.beds_updated %} ({{ r.beds_updated }} 기준){% endif %}</div>
+          <div class="buttons">
+            {% if r.phone %}<a class="button" href="tel:{{ r.phone }}">전화 {{ r.phone }}</a>{% endif %}
+            <a class="button" href="https://map.kakao.com/link/to/{{ r.name|urlencode }},{{ r.lat }},{{ r.lon }}" target="_blank" rel="noopener">길찾기</a>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      <p class="sub">병상 수는 국립중앙의료원 실시간 정보이며 바뀔 수 있습니다. 이송할 병원은 119 구급대가 정합니다.</p>
+    {% else %}
+      <p class="sub">근처 응급실을 찾지 못했습니다. 119 상황실이 이송 병원을 안내합니다.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>결과 기록</h2>
+    <form class="stack" method="post" action="/e/{{ site.checkin_token }}/{{ event.seq }}/outcome">
+      <div class="choices">
+        {% for key, label in outcomes.items() %}
+        <label class="choice"><input type="radio" name="outcome" value="{{ key }}" required> {{ label }}</label>
+        {% endfor %}
+      </div>
+      <label>기록자 <input name="by" value="{{ event.payload.by }}"></label>
+      <button type="submit">결과 저장</button>
+    </form>
+  </section>
+
+  {% else %}
+  <section class="card">
+    <h2>증상 체크</h2>
+    <form class="stack" method="post">
+      <fieldset>
+        <legend>위급 신호 · 하나라도 있으면 바로 119</legend>
+        {% for key, label in red_flags.items() %}
+        <label class="choice"><input type="checkbox" name="symptoms" value="{{ key }}"{% if key in (symptoms or []) %} checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <fieldset>
+        <legend>그 밖의 증상</legend>
+        {% for key, label in watch.items() %}
+        <label class="choice"><input type="checkbox" name="symptoms" value="{{ key }}"{% if key in (symptoms or []) %} checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <label>근로자 이름 <input name="worker_name" placeholder="모르면 비워 두세요"></label>
+      <label>신고자 <input name="by" placeholder="반장 이름"></label>
+      <button class="primary" type="submit">판단과 응급실 찾기</button>
+    </form>
+    <p class="sub">기록하면 반장과 안전관리자에게 바로 알림이 갑니다.</p>
+  </section>
+  {% endif %}
+</div>
+</body>
+</html>

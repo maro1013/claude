@@ -21,9 +21,14 @@
         <td class="num">{{ w.first_day.isoformat() if w.first_day else '—' }}{% if r.first_week %} <span class="tag">첫 주</span>{% endif %}</td>
         <td>{{ '출역' if w.id in present else '' }}</td>
         <td>
-          <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/deactivate">
-            <button class="small" type="submit">명단에서 빼기</button>
-          </form>
+          <div class="buttons" style="margin:0">
+            <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/test">
+              <button class="small" type="submit">테스트 발송</button>
+            </form>
+            <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/deactivate">
+              <button class="small" type="submit">명단에서 빼기</button>
+            </form>
+          </div>
         </td>
       </tr>
       {% endfor %}

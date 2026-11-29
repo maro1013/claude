@@ -27,6 +27,7 @@
 <div class="buttons">
   <a class="button" href="/sites/{{ site.id }}/workers">근로자 명단 ({{ worker_count }}명)</a>
   <a class="button" href="/sites/{{ site.id }}/reports/{{ now.date().isoformat() }}">오늘 리포트</a>
+  <a class="button danger" href="{{ emergency_link }}">응급 버튼</a>
   <form method="post" action="/sites/{{ site.id }}/tick"><button type="submit">지금 판정</button></form>
 </div>
 
@@ -175,6 +176,7 @@
       <span class="muted">(다국어 알림은 2단계)</span></p>
     {% endif %}
     <p class="sub" style="margin-top:12px">출역 체크인 주소: <a href="{{ checkin_link }}">{{ checkin_link }}</a></p>
+    <p class="sub">응급 버튼 주소(반장 휴대폰 홈 화면에 추가): <a href="{{ emergency_link }}">{{ emergency_link }}</a></p>
     <img src="/sites/{{ site.id }}/qr.svg" alt="출역 체크인 QR 코드" width="132" height="132" style="margin-top:8px;image-rendering:pixelated">
   </section>
   {% endif %}
@@ -197,10 +199,12 @@
           {% elif e.kind == 'stop_start' %}작업중지 · {{ p.reason }} <span class="muted">{{ p.headcount }}명{% if p.auto %}, 자동{% endif %}</span>
           {% elif e.kind == 'stop_end' %}작업 재개 <span class="muted">{{ p.minutes }}분 중지</span>
           {% elif e.kind == 'void' %}{{ p.target_seq }}번 기록 취소: {{ p.reason }}
+          {% elif e.kind == 'emergency' %}<strong>응급</strong> {{ p.worker_name or '이름 미입력' }} · {{ p.triage_label }} <span class="muted">{{ p.labels|join(', ') }} · {{ p.by }}</span>
+          {% elif e.kind == 'emergency_outcome' %}{{ p.target_seq }}번 응급 결과: {{ p.label }}
           {% else %}{{ e.kind }}{% endif %}
         </td>
         <td>
-          {% if e.kind in ('measurement', 'rest_start', 'rest_end', 'stop_start', 'stop_end') and e.seq not in voided %}
+          {% if e.kind in ('measurement', 'rest_start', 'rest_end', 'stop_start', 'stop_end', 'emergency') and e.seq not in voided %}
           <details><summary>취소</summary>
             <form class="inline" method="post" action="/sites/{{ site.id }}/void">
               <input type="hidden" name="seq" value="{{ e.seq }}">

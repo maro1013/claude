@@ -140,7 +140,7 @@ def test_only_checked_in_workers_get_alerts(fresh):
     assert engine.check_in(site, worker, at_kst(DAY, time(7, 5))) is None  # 하루 한 번
     for minutes in range(0, 600, 10):
         engine.tick(site, at_kst(DAY, time(7)) + timedelta(minutes=minutes))
-    phones = {phone for phone, _ in notifier.sent}
+    phones = {m.to for m in notifier.sent}
     leads = {w.phone for w in list_workers(engine.conn, site.id) if w.role != "worker"}
     assert phones == leads | {worker.phone}
 
