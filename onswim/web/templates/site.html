@@ -56,6 +56,9 @@
   <section class="card span-4" aria-labelledby="timer-title">
     <h2 id="timer-title">쉼 타이머</h2>
     {% set t = status.timer %}
+    {% if state.open_advisory and not state.open_stop %}
+      <p class="flash err" style="margin:8px 0 0">작업중지 권고 구간입니다({{ state.open_advisory.payload.reason }}). 현장을 멈췄다면 아래 "작업중지 확인"을 눌러 기록하세요.</p>
+    {% endif %}
     {% if state.open_stop %}
       <p class="timer"><strong>작업중지 중</strong> · {{ state.open_stop.occurred_at|clock }}부터 · {{ state.open_stop.payload.reason }}</p>
     {% elif t.resting_since %}
@@ -77,7 +80,7 @@
         {% if state.open_stop %}
         <button formaction="/sites/{{ site.id }}/stop/end">작업 재개</button>
         {% else %}
-        <button formaction="/sites/{{ site.id }}/stop/start">작업중지</button>
+        <button formaction="/sites/{{ site.id }}/stop/start">작업중지 확인</button>
         {% endif %}
       </div>
     </form>
@@ -142,7 +145,7 @@
       </svg>
       <div class="tip" id="tip" role="status" aria-live="polite"></div>
     </div></div>
-    <p class="sub">기상청 예보에 현장 보정 {{ '%+.1f'|format(status.correction.offset) }}℃를 더한 값입니다. 가로선은 고용노동부 단계 기준입니다.</p>
+    <p class="sub">기상 자료 출처: 기상청 단기예보 조회서비스(공공데이터포털). 기상청 예보에 현장 보정 {{ '%+.1f'|format(status.correction.offset) }}℃를 더한 값입니다. 가로선은 고용노동부 단계 기준입니다.</p>
     <details>
       <summary>표로 보기</summary>
       <div class="table-wrap"><table>
@@ -196,10 +199,12 @@
           {% elif e.kind == 'stage' %}단계 → {{ p.name }} <span class="muted">({{ p.apparent_temp }}℃)</span>
           {% elif e.kind == 'rest_start' %}휴식 시작 <span class="muted">{{ p.by }}</span>
           {% elif e.kind == 'rest_end' %}휴식 끝 {{ p.minutes }}분{% if not p.sufficient %} <strong>({{ rules.rest_min_minutes }}분 미만)</strong>{% endif %}
-          {% elif e.kind == 'stop_start' %}작업중지 · {{ p.reason }} <span class="muted">{{ p.headcount }}명{% if p.auto %}, 자동{% endif %}</span>
+          {% elif e.kind == 'stop_start' %}작업중지 확인 · {{ p.reason }} <span class="muted">{{ p.headcount }}명 · {{ p.by }}</span>
+          {% elif e.kind == 'stop_advised_start' %}<span class="muted">작업중지 권고 구간 시작 · {{ p.reason }} (자동)</span>
+          {% elif e.kind == 'stop_advised_end' %}<span class="muted">작업중지 권고 구간 끝 · {{ p.minutes }}분 (자동)</span>
           {% elif e.kind == 'stop_end' %}작업 재개 <span class="muted">{{ p.minutes }}분 중지</span>
           {% elif e.kind == 'void' %}{{ p.target_seq }}번 기록 취소: {{ p.reason }}
-          {% elif e.kind == 'emergency' %}<strong>응급</strong> {{ p.worker_name or '이름 미입력' }} · {{ p.triage_label }} <span class="muted">{{ p.labels|join(', ') }} · {{ p.by }}</span>
+          {% elif e.kind == 'emergency' %}<strong>응급 버튼</strong> · {{ p.advice_label }} <span class="muted">{{ p.by }}</span>
           {% elif e.kind == 'emergency_outcome' %}{{ p.target_seq }}번 응급 결과: {{ p.label }}
           {% else %}{{ e.kind }}{% endif %}
         </td>
@@ -225,7 +230,7 @@
       <summary>알림 발송 {{ alert_count }}건</summary>
       <ul class="plain">
         {% for a in alerts %}
-        <li><span class="muted">{{ a.occurred_at|clock }}</span> {{ ALERT_LABELS.get(a.payload.alert, a.payload.alert) }} → {{ a.payload.name }} {{ a.payload.phone }}{% if not a.payload.ok %} <strong>실패</strong>{% endif %}</li>
+        <li><span class="muted">{{ a.occurred_at|clock }}</span> {{ ALERT_LABELS.get(a.payload.alert, a.payload.alert) }} → {{ names.get(a.payload.worker_id, '알 수 없음') }}{% if not a.payload.ok %} <strong>실패</strong>{% endif %}</li>
         {% endfor %}
       </ul>
     </details>

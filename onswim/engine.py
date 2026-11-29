@@ -14,11 +14,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from .correction import Correction, compute_correction
-from .emergency import OUTCOMES, SYMPTOMS, Triage, triage
+from .emergency import OUTCOMES, Triage, triage
 from .ledger import Event, Ledger
 from .notify import LogNotifier, Notifier, OutgoingMessage, SendResult, render
 from .rules import DayPlan, Requirement, RuleSet, estimate_crossing, plan_day
-from .store import Site, Worker, get_worker, list_workers, mask_phone
+from .store import Site, Worker, get_worker, list_workers
 from .thermal import apparent_temp_summer, estimate_wbgt
 from .timeutil import KST, at_kst
 from .weather import WeatherPoint, WeatherProvider
@@ -76,6 +76,7 @@ class DayState:
     open_rest: Event | None = None
     open_stop: Event | None = None
     last_stop_end: datetime | None = None
+    open_advisory: Event | None = None  # 작업중지 권고 구간 (자동 기록, 실제 중지는 아님)
     measurements: list[Event] = field(default_factory=list)
     checked_in: list[int] = field(default_factory=list)
 
@@ -165,6 +166,10 @@ class Engine:
             elif e.kind == "stop_end" and state.open_stop is not None:
                 state.open_stop = None
                 state.last_stop_end = e.occurred_at
+            elif e.kind == "stop_advised_start":
+                state.open_advisory = e
+            elif e.kind == "stop_advised_end":
+                state.open_advisory = None
             elif e.kind == "measurement":
                 state.measurements.append(e)
             elif e.kind == "checkin":
@@ -255,13 +260,7 @@ class Engine:
             site.id,
             "checkin",
             now,
-            {
-                "worker_id": worker.id,
-                "name": worker.name,
-                "language": worker.language,
-                "elderly": risk.elderly,
-                "first_week": risk.first_week,
-            },
+            {"worker_id": worker.id, "elderly": risk.elderly, "first_week": risk.first_week},
             recorded_at=now,
             dedupe_key=f"checkin:{now.date().isoformat()}:{worker.id}",
         )
@@ -334,35 +333,47 @@ class Engine:
         assert event is not None
         return event
 
-    def start_stop(self, site: Site, now: datetime, reason: str, by: str = "", auto: bool = False) -> Event | None:
+    def start_stop(self, site: Site, now: datetime, reason: str, by: str = "") -> Event:
+        """현장이 실제로 작업을 멈췄다고 사람이 확인한 기록. 자동으로는 만들지 않습니다."""
         state = self.day_state(site, now.date())
         if state.open_stop is not None:
-            if auto:
-                return None
             raise ValueError("이미 작업중지 중입니다.")
         present = self.present(site, now.date(), state)
-        return self.ledger.append(
-            site.id,
-            "stop_start",
-            now,
-            {"reason": reason, "by": by or "온쉼 자동", "headcount": len(present), "auto": auto},
-            recorded_at=now,
-            dedupe_key=f"auto_stop:{now.date().isoformat()}:{reason}" if auto else None,
+        event = self.ledger.append(
+            site.id, "stop_start", now, {"reason": reason, "by": by, "headcount": len(present)}, recorded_at=now
         )
+        assert event is not None
+        return event
 
-    def end_stop(
-        self, site: Site, now: datetime, by: str = "", auto: bool = False, occurred_at: datetime | None = None
-    ) -> Event:
+    def end_stop(self, site: Site, now: datetime, by: str = "") -> Event:
         state = self.day_state(site, now.date())
         if state.open_stop is None:
             raise ValueError("진행 중인 작업중지가 없습니다.")
+        minutes = round((now - state.open_stop.occurred_at).total_seconds() / 60)
+        event = self.ledger.append(
+            site.id, "stop_end", now, {"by": by, "start_seq": state.open_stop.seq, "minutes": minutes}, recorded_at=now
+        )
+        assert event is not None
+        return event
+
+    def _start_advisory(self, site: Site, now: datetime, reason: str) -> Event | None:
+        """지침상 작업중지 권고 구간에 들어갔다는 기록. 현장이 멈췄다는 뜻이 아닙니다."""
+        return self.ledger.append(
+            site.id,
+            "stop_advised_start",
+            now,
+            {"reason": reason},
+            recorded_at=now,
+            dedupe_key=f"stop_advice:{now.date().isoformat()}:{reason}",
+        )
+
+    def _end_advisory(self, site: Site, now: datetime, start: Event, occurred_at: datetime | None = None) -> Event:
         occurred = occurred_at or now
-        minutes = round((occurred - state.open_stop.occurred_at).total_seconds() / 60)
         event = self.ledger.append(
             site.id,
-            "stop_end",
+            "stop_advised_end",
             occurred,
-            {"by": by or "온쉼 자동", "start_seq": state.open_stop.seq, "minutes": minutes, "auto": auto},
+            {"start_seq": start.seq, "minutes": round((occurred - start.occurred_at).total_seconds() / 60)},
             recorded_at=now,
         )
         assert event is not None
@@ -390,48 +401,30 @@ class Engine:
 
     def send_test(self, site: Site, worker: Worker, now: datetime) -> Event | None:
         """번호 확인용 테스트 메시지. 매번 새로 보냅니다."""
-        written = self._alert(site, now, [worker], "test", f"test:{uuid.uuid4().hex}", {"이름": worker.name})
+        written = self._alert(site, now, [worker], "test", f"test:{uuid.uuid4().hex}", {})
         return written[0] if written else None
 
-    def record_emergency(
-        self,
-        site: Site,
-        now: datetime,
-        symptoms: list[str],
-        worker_name: str = "",
-        by: str = "",
-        note: str = "",
-    ) -> tuple[Event, Triage]:
-        """응급 상황을 기록하고 반장·안전관리자에게 바로 알립니다."""
+    def record_emergency(self, site: Site, now: datetime, symptoms: list[str], by: str = "") -> tuple[Event, Triage]:
+        """응급 버튼 사용을 기록하고 반장·안전관리자에게 바로 알립니다.
+
+        건강정보(민감정보)를 남기지 않으려고 증상과 근로자 이름은 저장하지 않고,
+        위급 신호가 있었는지(119 안내 여부)와 시각·기록자만 남깁니다.
+        """
         result = triage(symptoms)
-        labels = [SYMPTOMS[s] for s in symptoms]
         event = self.ledger.append(
             site.id,
             "emergency",
             now,
-            {
-                "symptoms": symptoms,
-                "labels": labels,
-                "triage": result.level,
-                "triage_label": result.label,
-                "worker_name": worker_name.strip(),
-                "by": by.strip(),
-                "note": note.strip(),
-            },
+            {"advice": result.level, "advice_label": result.label, "by": by.strip()},
             recorded_at=now,
         )
         assert event is not None
-        values = {
-            "시각": f"{now:%H:%M}",
-            "판단": result.label,
-            "증상": ", ".join(labels),
-            "기록자": by.strip() or "미입력",
-        }
+        values = {"시각": f"{now:%H:%M}", "안내": result.label, "기록자": by.strip() or "미입력"}
         self._alert(site, now, self.leads(site), "emergency", f"emergency:{event.seq}", values)
         return event, result
 
     def record_emergency_outcome(
-        self, site: Site, now: datetime, seq: int, outcome: str, by: str = "", note: str = ""
+        self, site: Site, now: datetime, seq: int, outcome: str, by: str = ""
     ) -> Event:
         target = self.ledger.get(site.id, seq)
         if target is None or target.kind != "emergency":
@@ -442,7 +435,7 @@ class Engine:
             site.id,
             "emergency_outcome",
             now,
-            {"target_seq": seq, "outcome": outcome, "label": OUTCOMES[outcome], "by": by.strip(), "note": note.strip()},
+            {"target_seq": seq, "outcome": outcome, "label": OUTCOMES[outcome], "by": by.strip()},
             recorded_at=now,
             dedupe_key=f"emergency_outcome:{seq}",
         )
@@ -463,8 +456,8 @@ class Engine:
         if not site.in_work_hours(now):
             state = self.day_state(site, day)
             work_end = at_kst(day, site.work_end)
-            if state.open_stop is not None and state.open_stop.payload.get("auto") and now >= work_end:
-                written.append(self.end_stop(site, now, auto=True, occurred_at=work_end))
+            if state.open_advisory is not None and now >= work_end:
+                written.append(self._end_advisory(site, now, state.open_advisory, occurred_at=work_end))
             return written
 
         status = self.assess(site, now)
@@ -513,17 +506,17 @@ class Engine:
                     site, now, high_risk, "early", f"early:{day}", {"분": str(minutes), "기준": f"{threshold:g}"}
                 )
 
-        # 3) 작업중지 자동 기록
+        # 3) 작업중지 권고 구간 (실제 중지는 반장이 확인해 따로 기록)
         req = status.requirement
-        if req.stop_required and state.open_stop is None:
-            stop_event = self.start_stop(site, now, reason=req.stop_reason or "", auto=True)
-            if stop_event is not None:
-                written.append(stop_event)
+        if req.stop_required and state.open_advisory is None:
+            advice = self._start_advisory(site, now, req.stop_reason or "")
+            if advice is not None:
+                written.append(advice)
                 written += self._alert(
-                    site, now, everyone, "stop", f"stop:{stop_event.seq}", {"사유": req.stop_reason or ""}
+                    site, now, everyone, "stop", f"stop:{advice.seq}", {"사유": req.stop_reason or ""}
                 )
-        elif not req.stop_required and state.open_stop is not None and state.open_stop.payload.get("auto"):
-            end_event = self.end_stop(site, now, auto=True)
+        elif not req.stop_required and state.open_advisory is not None:
+            end_event = self._end_advisory(site, now, state.open_advisory)
             written.append(end_event)
             written += self._alert(site, now, everyone, "stop_end", f"stop_end:{end_event.seq}", {})
         state = self.day_state(site, day)
@@ -593,9 +586,7 @@ class Engine:
                 {
                     "alert": message.kind,
                     "worker_id": worker.id,
-                    "name": worker.name,
                     "role": worker.role,
-                    "phone": mask_phone(worker.phone),
                     "channel": result.channel,
                     "ok": result.ok,
                     "error": result.error,

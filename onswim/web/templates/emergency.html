@@ -95,11 +95,10 @@
         <label class="choice"><input type="checkbox" name="symptoms" value="{{ key }}"{% if key in (symptoms or []) %} checked{% endif %}> {{ label }}</label>
         {% endfor %}
       </fieldset>
-      <label>근로자 이름 <input name="worker_name" placeholder="모르면 비워 두세요"></label>
       <label>신고자 <input name="by" placeholder="반장 이름"></label>
-      <button class="primary" type="submit">판단과 응급실 찾기</button>
+      <button class="primary" type="submit">응급조치 안내와 응급실 찾기</button>
     </form>
-    <p class="sub">기록하면 반장과 안전관리자에게 바로 알림이 갑니다.</p>
+    <p class="sub">반장과 안전관리자에게 바로 알림이 갑니다. 증상과 근로자 이름은 저장하지 않고, 위급 신호가 있었는지와 시각만 기록합니다.</p>
   </section>
   {% endif %}
 </div>

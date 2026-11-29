@@ -40,6 +40,7 @@ from ..store import (
     list_workers,
     mask_phone,
     set_worker_active,
+    worker_names,
 )
 from ..timeutil import now_kst
 from ..weather import WeatherError, make_provider
@@ -374,6 +375,7 @@ def create_app(
             ]
             alerts = engine.ledger.events(site.id, work_date=now.date(), kinds=["alert"])
             workers = list_workers(engine.conn, site.id)
+            names = worker_names(engine.conn, site.id)
         chart = forecast_chart(status.hourly, engine.rules) if status else None
         return page(
             request,
@@ -391,6 +393,7 @@ def create_app(
             alerts=list(reversed(alerts))[:30],
             alert_count=len(alerts),
             worker_count=len([w for w in workers if w.role == "worker"]),
+            names=names,
             checkin_link=checkin_url(request, site.checkin_token),
             emergency_link=emergency_url(request, site.checkin_token),
         )
@@ -652,14 +655,13 @@ def create_app(
     async def emergency_submit(request: Request, token: str):
         form = await request.form()
         symptoms = [str(s) for s in form.getlist("symptoms")]
-        worker_name = str(form.get("worker_name", ""))
         by = str(form.get("by", ""))
         now = clock()
 
         def record():
             with lock:
                 site = emergency_site(token)
-                event, result = engine.record_emergency(site, now, symptoms, worker_name=worker_name, by=by)
+                event, result = engine.record_emergency(site, now, symptoms, by=by)
             return site, event, result
 
         try:

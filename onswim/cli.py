@@ -30,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("templates", help="카카오 알림톡에 등록할 템플릿 문안 출력")
 
+    pg = sub.add_parser("purge-workers", help="명단에서 뺀 근로자의 개인정보 파기 (원장은 그대로)")
+    pg.add_argument("--site", type=int, help="이 현장만 (기본: 전체)")
+
     cu = sub.add_parser("create-user", help="관리자 웹 계정 만들기 (첫 관리자 포함)")
     cu.add_argument("--login", required=True)
     cu.add_argument("--name", required=True)
@@ -78,6 +81,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     engine = _engine(settings)
+
+    if args.command == "purge-workers":
+        from .store import purge_inactive_workers
+
+        count = purge_inactive_workers(engine.conn, args.site)
+        print(f"근로자 {count}명의 개인정보를 파기했습니다.")
+        return 0
 
     if args.command == "create-user":
         from . import auth

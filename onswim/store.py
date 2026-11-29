@@ -252,3 +252,30 @@ def list_workers(conn: sqlite3.Connection, site_id: int, active_only: bool = Tru
 
 def set_worker_active(conn: sqlite3.Connection, worker_id: int, active: bool) -> None:
     conn.execute("UPDATE workers SET active = ? WHERE id = ?", (1 if active else 0, worker_id))
+
+
+def purge_worker(conn: sqlite3.Connection, worker_id: int) -> None:
+    """근로자 개인정보를 파기합니다. 원장에는 근로자 번호(id)만 있으므로 원장은 그대로 둡니다."""
+    conn.execute(
+        """UPDATE workers SET name = '파기된 근로자', phone = 'purged-' || id, birth_year = NULL,
+                  first_day = NULL, language = 'ko', active = 0 WHERE id = ?""",
+        (worker_id,),
+    )
+
+
+def purge_inactive_workers(conn: sqlite3.Connection, site_id: int | None = None) -> int:
+    """명단에서 뺀 근로자의 개인정보를 모두 파기하고 건수를 돌려줍니다."""
+    sql = "SELECT id FROM workers WHERE active = 0 AND phone NOT LIKE 'purged-%'"
+    args: tuple = ()
+    if site_id is not None:
+        sql += " AND site_id = ?"
+        args = (site_id,)
+    ids = [r[0] for r in conn.execute(sql, args)]
+    for worker_id in ids:
+        purge_worker(conn, worker_id)
+    return len(ids)
+
+
+def worker_names(conn: sqlite3.Connection, site_id: int) -> dict[int, str]:
+    """화면·리포트 표시용 근로자 이름. 원장에는 이름을 남기지 않고 표시할 때만 찾습니다."""
+    return {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM workers WHERE site_id = ?", (site_id,))}

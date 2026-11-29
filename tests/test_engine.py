@@ -7,7 +7,7 @@ from onswim.notify import RecordingNotifier
 from onswim.report import build_report, render_html, render_pdf, find_korean_font
 from onswim.rules import load_ruleset
 from onswim.simulate import run, seed_demo_site
-from onswim.store import connect, list_workers
+from onswim.store import connect, list_workers, purge_inactive_workers, set_worker_active, worker_names
 from onswim.timeutil import KST, at_kst
 from onswim.weather import DemoProvider
 
@@ -41,18 +41,43 @@ def test_scenario_timeline(sim):
 
     # 쉼 타이머: 고위험 90분, 일반 120분
     rest_due = alerts(events, "rest_due")
-    assert {e.occurred_at.strftime("%H:%M") for e in rest_due if e.payload["name"] in {"근로자01", "근로자04"}} >= {"11:20"}
+    names = worker_names(sim.conn, sim.site.id)
+    assert {e.occurred_at.strftime("%H:%M") for e in rest_due
+            if names[e.payload["worker_id"]] in {"근로자01", "근로자04"}} >= {"11:20"}
     assert "11:50" in hhmm(rest_due)
     first_cycle = [e for e in rest_due if e.occurred_at <= at_kst(DAY, time(11, 50))]
     assert len(first_cycle) == 42  # 고위험은 같은 주기에 두 번 받지 않음
 
 
-def test_auto_stop_14_to_17(sim):
-    starts = [e for e in sim.events if e.kind == "stop_start"]
-    ends = [e for e in sim.events if e.kind == "stop_end"]
-    assert hhmm(starts) == ["14:00"] and starts[0].payload["auto"] and starts[0].payload["headcount"] == 40
-    assert hhmm(ends) == ["17:00"] and ends[0].payload["minutes"] == 180
+def test_stop_advisory_is_separate_from_confirmed_stop(sim):
+    # 자동으로는 권고 구간만 기록
+    advised = [e for e in sim.events if e.kind == "stop_advised_start"]
+    advised_end = [e for e in sim.events if e.kind == "stop_advised_end"]
+    assert hhmm(advised) == ["14:00"] and hhmm(advised_end) == ["17:00"] and advised_end[0].payload["minutes"] == 180
     assert len(alerts(sim.events, "stop")) == 42
+    assert "권고 구간" in alerts(sim.events, "stop")[0].payload["message"]
+    # 실제 중지는 반장이 확인한 기록만
+    starts = [e for e in sim.events if e.kind == "stop_start"]
+    assert hhmm(starts) == ["14:00"] and starts[0].payload["by"] == "반장 김" and starts[0].payload["headcount"] == 40
+
+
+def test_advisory_without_confirmation_is_flagged():
+    conn = connect(":memory:")
+    engine = Engine(conn, DemoProvider(daily_variation=False, t_max=36.0), load_ruleset(), RecordingNotifier())
+    site = seed_demo_site(conn, DAY)
+    for minutes in range(0, 660, 10):
+        engine.tick(site, at_kst(DAY, time(7)) + timedelta(minutes=minutes))
+    assert not [e for e in engine.ledger.events(site.id) if e.kind == "stop_start"]  # 자동으로 만들지 않음
+    report = build_report(engine, site, DAY, now=at_kst(DAY, time(18, 30)))
+    assert report.advisories and report.stops == []
+    assert [g.title for g in report.stop_gaps] == ["작업중지 권고 구간에 중지 확인 없음"]
+
+
+def test_ledger_has_no_names_or_phones(sim):
+    import json
+
+    raw = " ".join(json.dumps(e.payload, ensure_ascii=False) for e in sim.events)
+    assert "근로자01" not in raw and "010" not in raw and "안전관리자 A" in raw  # 기록자 이름만 남음
 
 
 def test_ledger_is_consistent(sim):
@@ -149,3 +174,14 @@ def test_no_ticks_outside_work_hours(fresh):
     engine, site = fresh
     assert engine.tick(site, datetime(2027, 7, 20, 5, 0, tzinfo=KST)) == []
     assert engine.tick(site, datetime(2027, 7, 20, 19, 0, tzinfo=KST)) == []
+
+
+def test_purge_worker_keeps_ledger_valid():
+    sim = run(DAY)  # 근로자를 파기하므로 공용 시뮬레이션을 쓰지 않음
+    worker = next(w for w in list_workers(sim.conn, sim.site.id) if w.name == "근로자01")
+    set_worker_active(sim.conn, worker.id, False)
+    assert purge_inactive_workers(sim.conn, sim.site.id) == 1
+    assert worker_names(sim.conn, sim.site.id)[worker.id] == "파기된 근로자"
+    assert sim.engine.ledger.verify(sim.site.id).ok  # 원장은 손대지 않음
+    report = build_report(sim.engine, sim.site, DAY, now=at_kst(DAY, time(18, 30)))
+    assert report.checkins == 40
