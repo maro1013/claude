@@ -30,6 +30,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("templates", help="카카오 알림톡에 등록할 템플릿 문안 출력")
 
+    cu = sub.add_parser("create-user", help="관리자 웹 계정 만들기 (첫 관리자 포함)")
+    cu.add_argument("--login", required=True)
+    cu.add_argument("--name", required=True)
+    cu.add_argument("--role", choices=["admin", "manager"], default="manager")
+    cu.add_argument("--password-stdin", action="store_true", help="비밀번호를 표준 입력 첫 줄에서 읽기")
+
     rep = sub.add_parser("report", help="하루 증빙 리포트 저장")
     rep.add_argument("--site", type=int, required=True)
     rep.add_argument("--date", type=date.fromisoformat, required=True)
@@ -73,6 +79,28 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = _engine(settings)
 
+    if args.command == "create-user":
+        from . import auth
+
+        if args.password_stdin:
+            password = sys.stdin.readline().rstrip("\n")
+        else:
+            import getpass
+
+            password = getpass.getpass("비밀번호(10자 이상): ")
+            if getpass.getpass("한 번 더: ") != password:
+                print("두 비밀번호가 다릅니다.", file=sys.stderr)
+                return 1
+        try:
+            user = auth.create_user(
+                engine.conn, args.login, args.name, password, role=args.role, must_change_password=False
+            )
+        except auth.AuthError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f"{user.role_label} 계정을 만들었습니다: {user.login} ({user.name})")
+        return 0
+
     if args.command == "seed-demo":
         from .simulate import seed_demo_site
         from .store import list_workers
@@ -84,6 +112,12 @@ def main(argv: list[str] | None = None) -> int:
             if worker.role == "worker":
                 engine.check_in(site, worker, now)
         print(f"데모 현장 {site.id}번을 만들었습니다: {site.name} (DB {settings.db_path})")
+        from . import auth
+
+        if auth.count_users(engine.conn) == 0:
+            password = auth.temporary_password()
+            auth.create_user(engine.conn, "admin", "데모 관리자", password, role="admin", must_change_password=True)
+            print(f"관리자 계정: admin / {password}  (첫 로그인 때 비밀번호를 바꿉니다)")
         return 0
 
     if args.command == "tick":

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}로그인 · 온쉼{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>로그인</h1>
+  {% if no_users %}
+  <p class="flash err">아직 계정이 없습니다. 서버에서 <code>python -m onswim create-user --role admin</code>으로 첫 관리자를 만드세요.</p>
+  {% endif %}
+  <form class="stack" method="post" action="/login" style="margin-top:12px">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>아이디 <input name="login" required autocomplete="username" value="{{ login_value or '' }}" autofocus></label>
+    <label>비밀번호 <input name="password" type="password" required autocomplete="current-password"></label>
+    <button class="primary" type="submit">로그인</button>
+  </form>
+  <p class="sub" style="margin-top:12px">근로자 출역 체크와 응급 버튼은 현장 주소로 로그인 없이 열립니다.</p>
+</section>
+{% endblock %}

@@ -73,6 +73,9 @@ def connect(path: str | Path) -> sqlite3.Connection:
     if str(path) != ":memory:":
         conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    from .auth import ensure_schema
+
+    ensure_schema(conn)
     return conn
 
 

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} · 온쉼{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{% if code == 404 %}찾을 수 없습니다{% elif code == 403 %}접근할 수 없습니다{% else %}문제가 생겼습니다{% endif %}</h1>
+  <p>{{ detail }}</p>
+  <p><a href="/">처음 화면으로</a></p>
+</section>
+{% endblock %}

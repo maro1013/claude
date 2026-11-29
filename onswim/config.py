@@ -28,6 +28,16 @@ class Settings:
     # 응급실 정보
     er: str = "demo"  # demo | nemc
 
+    # 로그인
+    session_hours: float = 12.0
+    cookie_secure: bool | None = None  # None이면 public_url이 https일 때만 Secure 쿠키
+
+    @property
+    def secure_cookie(self) -> bool:
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.public_url.startswith("https://")
+
     @classmethod
     def from_env(cls) -> "Settings":
         env = os.environ.get
@@ -51,4 +61,12 @@ class Settings:
             alimtalk_templates=templates,
             notify_redirect_to=env("ONSWIM_NOTIFY_REDIRECT_TO", ""),
             er=env("ONSWIM_ER", cls.er),
+            session_hours=float(env("ONSWIM_SESSION_HOURS", cls.session_hours)),
+            cookie_secure=_bool(env("ONSWIM_COOKIE_SECURE")),
         )
+
+
+def _bool(value: str | None) -> bool | None:
+    if value is None or value.strip() == "":
+        return None
+    return value.strip().lower() in ("1", "true", "yes", "on")

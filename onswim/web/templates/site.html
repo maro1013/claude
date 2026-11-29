@@ -28,7 +28,7 @@
   <a class="button" href="/sites/{{ site.id }}/workers">근로자 명단 ({{ worker_count }}명)</a>
   <a class="button" href="/sites/{{ site.id }}/reports/{{ now.date().isoformat() }}">오늘 리포트</a>
   <a class="button danger" href="{{ emergency_link }}">응급 버튼</a>
-  <form method="post" action="/sites/{{ site.id }}/tick"><button type="submit">지금 판정</button></form>
+  <form method="post" action="/sites/{{ site.id }}/tick"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">지금 판정</button></form>
 </div>
 
 {% if weather_error %}
@@ -66,8 +66,8 @@
     {% else %}
       <p class="timer muted">휴식 의무 구간이 아닙니다. 체감 {{ rules.threshold(rules.rest_from_level)|round(0)|int }}℃를 넘으면 자동으로 시작합니다.</p>
     {% endif %}
-    <form class="stack" method="post">
-      <label>기록자 <input name="by" placeholder="반장 이름"></label>
+    <form class="stack" method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>기록자 <input name="by" placeholder="비우면 {{ current_user.name }}"></label>
       <div class="buttons">
         {% if state.open_rest %}
         <button class="primary" formaction="/sites/{{ site.id }}/rest/end">휴식 끝</button>
@@ -87,13 +87,13 @@
     <h2 id="measure-title">측정값 입력</h2>
     {% set last = state.last_measurement %}
     <p class="sub">{% if last %}마지막 측정 {{ last.occurred_at|clock }} · {{ last.payload.apparent_temp }}℃{% else %}오늘 측정 기록이 없습니다.{% endif %} 2시간마다 입력하세요.</p>
-    <form class="stack" method="post" action="/sites/{{ site.id }}/measurements">
+    <form class="stack" method="post" action="/sites/{{ site.id }}/measurements"><input type="hidden" name="csrf" value="{{ csrf }}">
       <label>체감온도 측정값(℃) <input name="apparent_temp" inputmode="decimal" placeholder="예: 34.2"></label>
       <div class="buttons">
         <label>또는 기온(℃) <input class="short" name="temp" inputmode="decimal"></label>
         <label>습도(%) <input class="short" name="humidity" inputmode="decimal"></label>
       </div>
-      <label>입력자 <input name="by" placeholder="안전관리자 이름"></label>
+      <label>입력자 <input name="by" placeholder="비우면 {{ current_user.name }}"></label>
       <button class="primary" type="submit">기록</button>
     </form>
   </section>
@@ -206,10 +206,10 @@
         <td>
           {% if e.kind in ('measurement', 'rest_start', 'rest_end', 'stop_start', 'stop_end', 'emergency') and e.seq not in voided %}
           <details><summary>취소</summary>
-            <form class="inline" method="post" action="/sites/{{ site.id }}/void">
+            <form class="inline" method="post" action="/sites/{{ site.id }}/void"><input type="hidden" name="csrf" value="{{ csrf }}">
               <input type="hidden" name="seq" value="{{ e.seq }}">
               <input name="reason" required placeholder="취소 사유">
-              <input name="by" placeholder="이름" class="short">
+              <input name="by" placeholder="비우면 {{ current_user.name }}" class="short">
               <button class="small" type="submit">취소 기록</button>
             </form>
           </details>

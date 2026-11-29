@@ -27,6 +27,8 @@ from onswim.store import connect
 from onswim.timeutil import KST, at_kst
 from onswim.weather import DemoProvider
 
+from conftest import login_as
+
 DAY = date(2027, 7, 20)
 
 
@@ -162,7 +164,9 @@ def app_factory():
         site = seed_demo_site(engine.conn, DAY)
         app = create_app(Settings(tick_minutes=0), engine=engine, clock=lambda: at_kst(DAY, time(15, 20)),
                          er_provider=er_provider or DemoErProvider())
-        return TestClient(app), engine, site
+        client = TestClient(app)
+        login_as(client, engine.conn)
+        return client, engine, site
 
     return make
 
