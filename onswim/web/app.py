@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import io
 import logging
 import threading
@@ -12,12 +13,14 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .. import auth
 from ..config import Settings
 from ..correction import SITE_TYPES, site_type_label
 from ..emergency import OUTCOMES, RED_FLAGS, WATCH, ErProvider, make_er_provider, recommend, sms_119_body
@@ -44,6 +47,16 @@ from .charts import LEVEL_ROLE, forecast_chart, slot_view
 
 log = logging.getLogger("onswim.web")
 HERE = Path(__file__).parent
+
+SESSION_COOKIE = "onswim_session"
+# 로그인 없이 여는 경로: 근로자 출역 체크인(/c/), 응급 버튼(/e/)은 현장 토큰 주소로 보호
+PUBLIC_PREFIXES = ("/c/", "/e/", "/static/")
+PUBLIC_PATHS = {"/login", "/healthz"}
+
+
+class LoginRequired(Exception):
+    def __init__(self, location: str):
+        self.location = location
 
 
 def create_app(
@@ -72,7 +85,40 @@ def create_app(
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-    app = FastAPI(title="온쉼", lifespan=lifespan)
+    throttle = auth.LoginThrottle()
+
+    async def guard(request: Request) -> None:
+        """로그인·CSRF·현장 권한을 모든 경로에서 확인합니다(공개 경로 제외)."""
+        path = request.url.path
+        request.state.session = None
+        if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
+            return
+        with lock:
+            session = auth.load_session(engine.conn, request.cookies.get(SESSION_COOKIE))
+        if session is None:
+            if path.startswith("/api/"):
+                raise HTTPException(401, "로그인이 필요합니다.")
+            target = path + (f"?{request.url.query}" if request.url.query else "")
+            raise LoginRequired(f"/login?next={quote(target)}" if request.method == "GET" else "/login")
+        request.state.session = session
+        if request.method not in ("GET", "HEAD"):
+            token = request.headers.get("x-csrf-token")
+            if token is None:
+                token = (await request.form()).get("csrf")
+            if not token or not hmac.compare_digest(str(token), session.csrf):
+                raise HTTPException(403, "요청을 확인할 수 없습니다. 페이지를 새로 고친 뒤 다시 시도하세요.")
+        if session.user.must_change_password and path not in ("/account/password", "/logout"):
+            raise LoginRequired("/account/password")
+        if path.startswith("/admin") and not session.user.is_admin:
+            raise HTTPException(403, "관리자만 볼 수 있습니다.")
+        site_id = request.path_params.get("site_id")
+        if site_id is not None:
+            with lock:
+                allowed = auth.can_access_site(engine.conn, session.user, int(site_id))
+            if not allowed:
+                raise HTTPException(404, "현장을 찾을 수 없습니다.")
+
+    app = FastAPI(title="온쉼", lifespan=lifespan, dependencies=[Depends(guard)])
     app.state.engine = engine
     app.state.settings = settings
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -92,10 +138,36 @@ def create_app(
         weather_mode=settings.weather,
     )
 
-    def page(request: Request, name: str, **context) -> HTMLResponse:
+    def page(request: Request, name: str, status_code: int = 200, **context) -> HTMLResponse:
+        session = getattr(request.state, "session", None)
         context.setdefault("msg", request.query_params.get("msg"))
         context.setdefault("err", request.query_params.get("err"))
-        return templates.TemplateResponse(request, name, context)
+        context.setdefault("current_user", session.user if session else None)
+        context.setdefault("csrf", session.csrf if session else "")
+        return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+    def current_user(request: Request) -> auth.User:
+        return request.state.session.user
+
+    @app.exception_handler(LoginRequired)
+    async def login_required(request: Request, exc: LoginRequired):
+        return RedirectResponse(exc.location, status_code=303)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        if request.url.path.startswith("/api/") or exc.status_code < 400:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+        return page(request, "error.html", status_code=exc.status_code, code=exc.status_code, detail=exc.detail)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        if not request.url.path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     def back(site_id: int, msg: str | None = None, err: str | None = None) -> RedirectResponse:
         url = f"/sites/{site_id}"
@@ -111,6 +183,16 @@ def create_app(
         except KeyError:
             raise HTTPException(404, "현장을 찾을 수 없습니다.") from None
 
+    def worker_of_site(site_id: int, worker_id: int):
+        """다른 현장의 근로자 id로는 접근하지 못하게 합니다."""
+        try:
+            worker = get_worker(engine.conn, worker_id)
+        except KeyError:
+            raise HTTPException(404, "근로자를 찾을 수 없습니다.") from None
+        if worker.site_id != site_id:
+            raise HTTPException(404, "근로자를 찾을 수 없습니다.")
+        return worker
+
     def checkin_url(request: Request, token: str) -> str:
         base = settings.public_url or str(request.base_url).rstrip("/")
         return f"{base}/c/{token}"
@@ -119,16 +201,145 @@ def create_app(
         base = settings.public_url or str(request.base_url).rstrip("/")
         return f"{base}/e/{token}"
 
+    # ---------------------------------------------------------------- 로그인
+
+    def safe_next(target: str | None) -> str:
+        # 다른 사이트로 넘어가는 주소(//evil.com, https://…)는 받지 않습니다
+        if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
+            return "/"
+        return target
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request, next: str = "/"):
+        with lock:
+            session = auth.load_session(engine.conn, request.cookies.get(SESSION_COOKIE))
+            no_users = auth.count_users(engine.conn) == 0
+        if session is not None:
+            return RedirectResponse(safe_next(next), 303)
+        return page(request, "login.html", next=safe_next(next), no_users=no_users)
+
+    @app.post("/login", response_class=HTMLResponse)
+    def login(request: Request, login: str = Form(""), password: str = Form(""), next: str = Form("/")):
+        with lock:
+            try:
+                user = auth.authenticate(engine.conn, login, password, throttle)
+            except auth.AuthError as exc:
+                return page(request, "login.html", status_code=401, next=safe_next(next), err=str(exc),
+                            login_value=login, no_users=False)
+            session = auth.create_session(engine.conn, user, settings.session_hours)
+        target = "/account/password" if user.must_change_password else safe_next(next)
+        response = RedirectResponse(target, 303)
+        response.set_cookie(
+            SESSION_COOKIE,
+            session.token,
+            max_age=int(settings.session_hours * 3600),
+            httponly=True,
+            secure=settings.secure_cookie,
+            samesite="lax",
+        )
+        return response
+
+    @app.post("/logout")
+    def logout(request: Request):
+        with lock:
+            auth.delete_session(engine.conn, request.cookies.get(SESSION_COOKIE))
+        response = RedirectResponse("/login", 303)
+        response.delete_cookie(SESSION_COOKIE)
+        return response
+
+    @app.get("/account/password", response_class=HTMLResponse)
+    def password_form(request: Request):
+        return page(request, "password.html", forced=current_user(request).must_change_password)
+
+    @app.post("/account/password", response_class=HTMLResponse)
+    def change_password(
+        request: Request, current: str = Form(""), new: str = Form(""), confirm: str = Form("")
+    ):
+        user = current_user(request)
+        if new != confirm:
+            return page(request, "password.html", status_code=400, forced=user.must_change_password,
+                        err="새 비밀번호 두 칸이 서로 다릅니다.")
+        with lock:
+            try:
+                auth.change_own_password(engine.conn, user.id, current, new)
+            except auth.AuthError as exc:
+                return page(request, "password.html", status_code=400, forced=user.must_change_password, err=str(exc))
+            # 비밀번호를 바꾸면 모든 세션이 끊기므로 이 기기에는 새 세션을 줍니다
+            session = auth.create_session(engine.conn, auth.get_user(engine.conn, user.id), settings.session_hours)
+        response = RedirectResponse(f"/?msg={quote('비밀번호를 바꿨습니다.')}", 303)
+        response.set_cookie(SESSION_COOKIE, session.token, max_age=int(settings.session_hours * 3600),
+                            httponly=True, secure=settings.secure_cookie, samesite="lax")
+        return response
+
+    # ------------------------------------------------------------ 사용자 관리
+
+    def users_page(request: Request, status_code: int = 200, **context) -> HTMLResponse:
+        with lock:
+            users = auth.list_users(engine.conn)
+            sites = list_sites(engine.conn)
+            members = {u.id: auth.site_ids_for(engine.conn, u) or set() for u in users}
+        return page(request, "users.html", status_code=status_code, users=users, sites=sites,
+                    members=members, roles=auth.ROLES, **context)
+
+    @app.get("/admin/users", response_class=HTMLResponse)
+    def users(request: Request):
+        return users_page(request)
+
+    @app.post("/admin/users", response_class=HTMLResponse)
+    def new_user(request: Request, login: str = Form(""), name: str = Form(""), role: str = Form("manager")):
+        temp = auth.temporary_password()
+        with lock:
+            try:
+                user = auth.create_user(engine.conn, login, name, temp, role=role, must_change_password=True)
+            except auth.AuthError as exc:
+                return users_page(request, status_code=400, err=str(exc))
+        # 임시 비밀번호는 주소나 기록에 남지 않게 이 화면에서 한 번만 보여줍니다
+        return users_page(request, issued=(user, temp), msg=f"{user.name} 님 계정을 만들었습니다.")
+
+    @app.post("/admin/users/{user_id}/reset", response_class=HTMLResponse)
+    def reset_password(request: Request, user_id: int):
+        temp = auth.temporary_password()
+        with lock:
+            try:
+                user = auth.get_user(engine.conn, user_id)
+            except KeyError:
+                raise HTTPException(404) from None
+            auth.set_password(engine.conn, user_id, temp, must_change=True)
+        return users_page(request, issued=(user, temp), msg=f"{user.name} 님 비밀번호를 초기화했습니다.")
+
+    @app.post("/admin/users/{user_id}/active")
+    def toggle_user(request: Request, user_id: int, active: str = Form("0")):
+        if user_id == current_user(request).id:
+            return RedirectResponse(f"/admin/users?err={quote('내 계정은 끌 수 없습니다.')}", 303)
+        with lock:
+            auth.set_active(engine.conn, user_id, active == "1")
+        return RedirectResponse(f"/admin/users?msg={quote('계정 상태를 바꿨습니다.')}", 303)
+
+    @app.post("/admin/users/{user_id}/sites")
+    async def assign_sites(request: Request, user_id: int):
+        form = await request.form()
+        with lock:
+            known = {s.id for s in list_sites(engine.conn)}
+            chosen = {int(v) for v in form.getlist("site_ids") if str(v).isdigit() and int(v) in known}
+            auth.set_memberships(engine.conn, user_id, chosen)
+        return RedirectResponse(f"/admin/users?msg={quote('담당 현장을 저장했습니다.')}", 303)
+
     # ------------------------------------------------------------------ 현장
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True}
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request):
         with lock:
-            sites = list_sites(engine.conn)
+            allowed = auth.site_ids_for(engine.conn, current_user(request))
+            sites = [s for s in list_sites(engine.conn) if allowed is None or s.id in allowed]
         return page(request, "index.html", sites=sites)
 
     @app.post("/sites")
     def new_site(
+        request: Request,
         name: str = Form(...),
         lat: float = Form(...),
         lon: float = Form(...),
@@ -143,6 +354,7 @@ def create_app(
             return RedirectResponse(f"/?err={quote('국내 좌표(위도 33~39, 경도 124~132)를 입력하세요.')}", 303)
         with lock:
             site = create_site(engine.conn, name.strip(), lat, lon, address.strip(), site_type, work_start, work_end)
+            auth.add_member(engine.conn, site.id, current_user(request).id)
         return back(site.id, msg="현장을 등록했습니다. 근로자를 추가하세요.")
 
     @app.get("/sites/{site_id}", response_class=HTMLResponse)
@@ -238,6 +450,7 @@ def create_app(
 
     @app.post("/sites/{site_id}/measurements")
     def add_measurement(
+        request: Request,
         site_id: int,
         apparent_temp: str = Form(""),
         temp: str = Form(""),
@@ -253,41 +466,44 @@ def create_app(
                 apparent_temp=_num(apparent_temp),
                 temp=_num(temp),
                 humidity=_num(humidity),
-                by=by.strip(),
+                by=by.strip() or current_user(request).name,
                 note=note.strip(),
             )
 
         return act(site_id, run, "측정값을 기록했습니다.")
 
     @app.post("/sites/{site_id}/rest/{action}")
-    def rest(site_id: int, action: str, by: str = Form("")):
+    def rest(request: Request, site_id: int, action: str, by: str = Form("")):
         if action not in ("start", "end"):
             raise HTTPException(404)
 
         def run():
             site = get_site(engine.conn, site_id)
-            (engine.start_rest if action == "start" else engine.end_rest)(site, clock(), by=by.strip())
+            who = by.strip() or current_user(request).name
+            (engine.start_rest if action == "start" else engine.end_rest)(site, clock(), by=who)
 
         return act(site_id, run, "휴식을 시작했습니다." if action == "start" else "휴식을 마쳤습니다.")
 
     @app.post("/sites/{site_id}/stop/{action}")
-    def stop(site_id: int, action: str, by: str = Form(""), reason: str = Form("")):
+    def stop(request: Request, site_id: int, action: str, by: str = Form(""), reason: str = Form("")):
         if action not in ("start", "end"):
             raise HTTPException(404)
 
         def run():
             site = get_site(engine.conn, site_id)
+            who = by.strip() or current_user(request).name
             if action == "start":
-                engine.start_stop(site, clock(), reason=reason.strip() or "관리자 판단", by=by.strip())
+                engine.start_stop(site, clock(), reason=reason.strip() or "관리자 판단", by=who)
             else:
-                engine.end_stop(site, clock(), by=by.strip())
+                engine.end_stop(site, clock(), by=who)
 
         return act(site_id, run, "작업중지를 기록했습니다." if action == "start" else "작업 재개를 기록했습니다.")
 
     @app.post("/sites/{site_id}/void")
-    def void(site_id: int, seq: int = Form(...), reason: str = Form(""), by: str = Form("")):
+    def void(request: Request, site_id: int, seq: int = Form(...), reason: str = Form(""), by: str = Form("")):
         def run():
-            engine.void(get_site(engine.conn, site_id), clock(), seq, reason, by=by.strip())
+            who = by.strip() or current_user(request).name
+            engine.void(get_site(engine.conn, site_id), clock(), seq, reason, by=who)
 
         return act(site_id, run, f"{seq}번 기록을 취소했습니다. 원래 기록은 이력에 남습니다.")
 
@@ -358,6 +574,7 @@ def create_app(
     @app.post("/sites/{site_id}/workers/{worker_id}/deactivate")
     def deactivate(site_id: int, worker_id: int):
         with lock:
+            worker_of_site(site_id, worker_id)
             set_worker_active(engine.conn, worker_id, False)
         return RedirectResponse(f"/sites/{site_id}/workers?msg={quote('명단에서 뺐습니다.')}", 303)
 
@@ -366,10 +583,7 @@ def create_app(
         url = f"/sites/{site_id}/workers"
         with lock:
             site = site_or_404(site_id)
-            try:
-                worker = get_worker(engine.conn, worker_id)
-            except KeyError:
-                raise HTTPException(404) from None
+            worker = worker_of_site(site_id, worker_id)
             event = engine.send_test(site, worker, clock())
         if event is not None and event.payload["ok"]:
             return RedirectResponse(f"{url}?msg={quote(worker.name + ' 님께 테스트 메시지를 보냈습니다.')}", 303)

@@ -12,6 +12,8 @@ from onswim.store import connect
 from onswim.timeutil import KST
 from onswim.weather import DemoProvider
 
+from conftest import login_as
+
 NOW = datetime(2027, 7, 20, 11, 0, tzinfo=KST)
 
 
@@ -23,6 +25,7 @@ def client():
     app = create_app(Settings(tick_minutes=0), engine=engine, clock=lambda: NOW)
     with TestClient(app) as c:
         c.engine = engine
+        login_as(c, engine.conn)
         yield c
 
 

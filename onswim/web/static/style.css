@@ -211,3 +211,12 @@ ul.rooms li { border: 1px solid var(--border); border-radius: 10px; padding: 10p
 ul.rooms li.best { border: 2px solid var(--accent); }
 .room-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .button.danger { border-color: var(--status-critical); color: var(--status-critical); }
+.user-nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; font-size: 13px; }
+.user-nav .who { color: var(--ink); }
+.user-nav a { color: var(--muted); }
+.narrow { max-width: 420px; margin: 32px auto; }
+.secret { font-family: ui-monospace, Menlo, monospace; font-size: 18px; padding: 8px 10px; background: var(--page);
+          border: 1px dashed var(--axis); border-radius: 8px; display: inline-block; user-select: all; }
+.site-choices { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.site-choices label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-size: 13px; }
+td.nowrap { white-space: nowrap; }

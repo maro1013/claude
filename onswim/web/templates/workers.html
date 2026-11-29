@@ -22,10 +22,10 @@
         <td>{{ '출역' if w.id in present else '' }}</td>
         <td>
           <div class="buttons" style="margin:0">
-            <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/test">
+            <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/test"><input type="hidden" name="csrf" value="{{ csrf }}">
               <button class="small" type="submit">테스트 발송</button>
             </form>
-            <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/deactivate">
+            <form method="post" action="/sites/{{ site.id }}/workers/{{ w.id }}/deactivate"><input type="hidden" name="csrf" value="{{ csrf }}">
               <button class="small" type="submit">명단에서 빼기</button>
             </form>
           </div>
@@ -37,7 +37,7 @@
 
   <section class="card span-4">
     <h2>근로자 추가</h2>
-    <form class="stack" method="post" action="/sites/{{ site.id }}/workers">
+    <form class="stack" method="post" action="/sites/{{ site.id }}/workers"><input type="hidden" name="csrf" value="{{ csrf }}">
       <label>이름 <input name="name" required></label>
       <label>휴대전화 <input name="phone" required inputmode="tel" placeholder="010-0000-0000"></label>
       <label>역할

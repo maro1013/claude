@@ -21,7 +21,7 @@
 
   <section class="card span-6">
     <h2>현장 등록</h2>
-    <form class="stack" method="post" action="/sites">
+    <form class="stack" method="post" action="/sites"><input type="hidden" name="csrf" value="{{ csrf }}">
       <label>현장 이름 <input name="name" required placeholder="○○ 아파트 신축공사"></label>
       <label>주소 <input name="address" placeholder="도로명 주소"></label>
       <div class="buttons">

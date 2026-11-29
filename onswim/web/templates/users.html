@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}사용자 관리 · 온쉼{% endblock %}
+{% block content %}
+<h1>사용자 관리</h1>
+<p class="sub">관리자는 모든 현장을, 안전관리자는 배정된 현장만 봅니다.</p>
+
+{% if issued %}
+{% set u, temp = issued %}
+<section class="card" style="margin-top:16px" role="status">
+  <h2>{{ u.name }}({{ u.login }}) 임시 비밀번호</h2>
+  <p><span class="secret">{{ temp }}</span></p>
+  <p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 본인에게 직접 전달하세요. 첫 로그인 때 새 비밀번호로 바꿔야 합니다.</p>
+</section>
+{% endif %}
+
+<div class="grid">
+  <section class="card span-8">
+    <h2>계정 {{ users|length }}개</h2>
+    <div class="table-wrap"><table>
+      <tr><th>아이디</th><th>이름</th><th>역할</th><th>상태</th><th>담당 현장</th><th></th></tr>
+      {% for u in users %}
+      <tr>
+        <td class="nowrap">{{ u.login }}</td>
+        <td class="nowrap">{{ u.name }}</td>
+        <td class="nowrap">{{ u.role_label }}</td>
+        <td>{{ '사용' if u.active else '꺼짐' }}{% if u.must_change_password %} · 비밀번호 변경 전{% endif %}</td>
+        <td>
+          {% if u.is_admin %}<span class="muted">전체</span>
+          {% elif sites %}
+          <form method="post" action="/admin/users/{{ u.id }}/sites">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <div class="site-choices">
+              {% for s in sites %}
+              <label><input type="checkbox" name="site_ids" value="{{ s.id }}"{% if s.id in members[u.id] %} checked{% endif %}> {{ s.name }}</label>
+              {% endfor %}
+            </div>
+            <button class="small" type="submit">저장</button>
+          </form>
+          {% else %}<span class="muted">등록된 현장 없음</span>{% endif %}
+        </td>
+        <td>
+          <div class="buttons" style="margin:0">
+            <form method="post" action="/admin/users/{{ u.id }}/reset">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button class="small" type="submit">비밀번호 초기화</button>
+            </form>
+            {% if u.id != current_user.id %}
+            <form method="post" action="/admin/users/{{ u.id }}/active">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="active" value="{{ '0' if u.active else '1' }}">
+              <button class="small" type="submit">{{ '끄기' if u.active else '켜기' }}</button>
+            </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </table></div>
+  </section>
+
+  <section class="card span-4">
+    <h2>계정 추가</h2>
+    <form class="stack" method="post" action="/admin/users">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>아이디 <input name="login" required autocomplete="off"></label>
+      <label>이름 <input name="name" required></label>
+      <label>역할
+        <select name="role">
+          {% for key, label in roles.items() %}<option value="{{ key }}"{% if key == 'manager' %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <button class="primary" type="submit">만들기</button>
+    </form>
+    <p class="sub">임시 비밀번호가 만들어져 한 번만 보입니다. 안전관리자는 만든 뒤 담당 현장을 배정하세요.</p>
+  </section>
+</div>
+{% endblock %}

@@ -9,7 +9,15 @@
 <body>
 <header class="top">
   <a class="brand" href="/">온쉼</a>
-  <span class="mode">{% if weather_mode == 'demo' %}데모 기상 데이터{% else %}기상청 단기예보{% endif %}</span>
+  <nav class="user-nav">
+    <span class="mode">{% if weather_mode == 'demo' %}데모 기상 데이터{% else %}기상청 단기예보{% endif %}</span>
+    {% if current_user %}
+    <span class="who">{{ current_user.name }} · {{ current_user.role_label }}</span>
+    {% if current_user.is_admin %}<a href="/admin/users">사용자 관리</a>{% endif %}
+    <a href="/account/password">비밀번호</a>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="small" type="submit">로그아웃</button></form>
+    {% endif %}
+  </nav>
 </header>
 <main>
   {% if msg %}<p class="flash ok">{{ msg }}</p>{% endif %}
